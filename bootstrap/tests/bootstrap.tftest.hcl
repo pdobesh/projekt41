@@ -21,7 +21,7 @@ mock_provider "random" {
 }
 
 variables {
-  budget_email = "alerts@example.com"
+  budget_email = "alerts@example.test"
 }
 
 run "trust_policies_pin_exact_subjects" {
@@ -112,16 +112,30 @@ run "permissions_stay_least_privilege" {
     error_message = "No role may be allowed *, iam:*, sts:*, s3:* or organizations:*."
   }
 
+  # The other checks read Action only; an Allow with NotAction or NotResource would slip
+  # past them while granting almost everything.
+  assert {
+    condition = alltrue(flatten([
+      for key, p in aws_iam_role_policy.pipeline : [
+        for s in jsondecode(p.policy).Statement :
+        s.Effect != "Allow" || (try(s.NotAction, null) == null && try(s.NotResource, null) == null)
+      ]
+    ]))
+    error_message = "No Allow statement may use NotAction or NotResource."
+  }
+
+  # Allow-list, not deny-list: any action outside these exact names or prefixes fails,
+  # so a wildcard such as "ec2:R*" cannot sneak in.
   assert {
     condition = alltrue(flatten([
       for key, p in aws_iam_role_policy.pipeline : [
         for s in jsondecode(p.policy).Statement : [
           for a in flatten([try(s.Action, [])]) :
-          s.Effect != "Allow" || !can(regex("^(ec2:\\*|ec2:(Run|Create|Start|Allocate|Request|Purchase|Import)|iam:(Create|Put|Attach|Add|Update|PassRole))", a))
+          s.Effect != "Allow" || can(regex("^(ec2:Describe\\*|ec2:TerminateInstances|iam:(Get|List)[A-Za-z]+|ssm:GetParameters?|s3:(ListBucket|GetObject|PutObject|DeleteObject))$", a))
         ]
       ] if startswith(key, "gha-cleanup/")
     ]))
-    error_message = "gha-cleanup must not be allowed to create, start or pass anything."
+    error_message = "gha-cleanup may only read, terminate instances and write the state: no create, start or pass."
   }
 
   assert {
@@ -304,4 +318,60 @@ run "rejects_prefix_of_pipeline_roles" {
   }
 
   expect_failures = [var.infra_name_prefix]
+}
+
+run "rejects_placeholder_budget_email" {
+  command = plan
+
+  variables {
+    budget_email = "you@example.com"
+  }
+
+  expect_failures = [var.budget_email]
+}
+
+run "rejects_duplicate_budget_thresholds" {
+  command = plan
+
+  variables {
+    budget_alert_thresholds_usd = [5, 5, 25]
+  }
+
+  expect_failures = [var.budget_alert_thresholds_usd]
+}
+
+run "rejects_empty_instance_type_list" {
+  command = plan
+
+  variables {
+    allowed_instance_types = []
+  }
+
+  expect_failures = [var.allowed_instance_types]
+}
+
+run "bucket_name_is_s3_safe_for_any_repo_name" {
+  command = plan
+
+  variables {
+    github_repo = "_My.Repo_Name"
+  }
+
+  assert {
+    condition     = aws_s3_bucket.state.bucket == "my-repo-name-tfstate-0a1b2c3d"
+    error_message = "Upper case, \"_\" and \".\" from the repository name must become an S3-safe bucket name."
+  }
+}
+
+run "bucket_name_stays_within_63_characters" {
+  command = plan
+
+  variables {
+    github_repo = "a-very-long-repository-name-that-goes-well-beyond-the-s3-limit"
+  }
+
+  assert {
+    condition     = can(regex("^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$", aws_s3_bucket.state.bucket))
+    error_message = "The bucket name must be a valid S3 name of at most 63 characters."
+  }
 }

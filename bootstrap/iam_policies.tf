@@ -272,7 +272,9 @@ locals {
     },
     {
       # The design has no inbound rules at all. ModifySecurityGroupRules could turn the
-      # default security group's self-reference into an open rule.
+      # default security group's self-reference into an open rule. It edits egress rules
+      # too, so infra/ writes egress inline in aws_security_group (the provider changes
+      # inline rules with Revoke/Authorize), not as aws_vpc_security_group_egress_rule.
       Sid      = "DenyInboundRules"
       Effect   = "Deny"
       Action   = ["ec2:AuthorizeSecurityGroupIngress", "ec2:ModifySecurityGroupRules"]
