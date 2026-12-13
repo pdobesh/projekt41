@@ -1,7 +1,12 @@
 variable "region" {
   description = "The only AWS Region the pipeline roles may use."
   type        = string
-  default     = "eu-central-1"
+  default     = "eu-north-1"
+
+  validation {
+    condition     = can(regex("^[a-z]{2}(-[a-z]+)+-[0-9]$", var.region))
+    error_message = "region must be an AWS Region code such as eu-north-1."
+  }
 }
 
 # GitHub identity. The IDs are part of the OIDC "sub" claim for repositories created

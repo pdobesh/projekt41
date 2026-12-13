@@ -226,10 +226,10 @@ run "permissions_stay_least_privilege" {
   assert {
     condition = alltrue([
       for s in jsondecode(aws_iam_role_policy.pipeline["gha-apply/manage"].policy).Statement :
-      try(s.Condition.StringEquals["aws:RequestedRegion"], "") == "eu-central-1"
+      try(s.Condition.StringEquals["aws:RequestedRegion"], "") == "eu-north-1"
       if s.Action == "ec2:*"
     ])
-    error_message = "ec2:* for gha-apply must be limited to eu-central-1."
+    error_message = "ec2:* for gha-apply must be limited to eu-north-1."
   }
 
   assert {
