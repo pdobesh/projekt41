@@ -71,7 +71,7 @@ The AI never does these. Tick them off before Phase 2.
 
 ### GitHub
 - [x] Create the **public** repository (private repos on the free plan do not get environment protection rules). Done 2026-12-13.
-- [ ] Install Git for Windows (not present on this machine on 2026-12-13).
+- [x] Install Git for Windows. Done 2026-12-13 (per-user install, `%LOCALAPPDATA%\Programs\Git`). This repository commits with the GitHub noreply address set in the local git config.
 - [ ] Add the `workflow` scope to the `gh` token: `gh auth refresh -h github.com -s workflow`. Without it, pushing files under `.github/workflows/` over HTTPS is rejected.
 - [ ] Branch protection / ruleset on `main`: pull request required, status checks `terraform / plan` required, no force push.
 - [ ] Environments: `prod` (required reviewer: owner, optional wait timer 0), `cleanup` (no reviewers — the reaper runs unattended).
