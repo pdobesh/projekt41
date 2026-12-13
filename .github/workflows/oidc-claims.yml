@@ -53,7 +53,8 @@ jobs:
 
   claims-environment:
     name: claims (environment ${{ matrix.environment }})
-    if: github.event_name == 'workflow_dispatch'
+    # The environments also accept only main; this check is a second layer.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     strategy:
