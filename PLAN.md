@@ -159,6 +159,14 @@ Files in `bootstrap/`:
 
 **Checkpoint:** `terraform apply` in `bootstrap/` succeeds; bucket policy denies plain HTTP (`aws s3api get-bucket-policy`); budget shows in the console; confirmation email accepted; `bootstrap/terraform.tfstate` exists locally, is gitignored, and has a backup copy outside the repo.
 
+**Implementation (code written 2026-12-13, not applied yet):**
+- The bucket name is `projekt41-tfstate-<random hex>`. It is never committed; workflows read it from the repository variable `TF_STATE_BUCKET`. A name predictable from this public repository could be registered by someone else first. The bucket has `prevent_destroy`, a TLS 1.2 minimum next to the TLS-only rule, and ownership controls `BucketOwnerEnforced`.
+- Trust policies match `sub` with `StringEquals` against the four values confirmed in Phase 1, not `StringLike`.
+- `gha-apply` has explicit Deny guardrails: only `m7i-flex.large`, EBS volumes up to 30 GiB, no NAT gateway, Elastic IP, reservations, dedicated hosts or Spot; no IAM users, keys, policies or identity providers; no change to any `gha-*` role. `lab-*` roles can get only `AmazonSSMManagedInstanceCore` and can be passed only to EC2.
+- `gha-cleanup` may terminate only instances tagged `Project = lab`; an explicit Deny blocks every create, start and pass action.
+- `bootstrap/tests/bootstrap.tftest.hcl` runs in plan mode with mocked providers (no AWS credentials) and checks the trust policies, the least-privilege rules, the bucket settings and the budget. The owner runs `terraform test` before the first apply.
+- How to apply: `bootstrap/README.md`.
+
 ### Phase 3 — Terraform modules, environment, tests (local plan first)
 **`infra/modules/network`**
 - `aws_vpc` (10.42.0.0/16, DNS hostnames on), one `aws_subnet` (public, `map_public_ip_on_launch = true`), `aws_internet_gateway`, `aws_route_table` + default route + association.

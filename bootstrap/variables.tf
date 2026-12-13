@@ -1,0 +1,98 @@
+variable "region" {
+  description = "The only AWS Region the pipeline roles may use."
+  type        = string
+  default     = "eu-central-1"
+}
+
+# GitHub identity. The IDs are part of the OIDC "sub" claim for repositories created
+# after 2026-07-15; the values below were confirmed by the oidc-claims probe in Phase 1.
+
+variable "github_owner" {
+  description = "GitHub account that owns the repository."
+  type        = string
+  default     = "pdobesh"
+}
+
+variable "github_owner_id" {
+  description = "Numeric ID of the GitHub owner, as it appears in the OIDC sub claim."
+  type        = string
+  default     = "354404008"
+
+  validation {
+    condition     = can(regex("^[0-9]+$", var.github_owner_id))
+    error_message = "github_owner_id must be the numeric owner ID."
+  }
+}
+
+variable "github_repo" {
+  description = "Repository name."
+  type        = string
+  default     = "projekt41"
+}
+
+variable "github_repo_id" {
+  description = "Numeric ID of the repository, as it appears in the OIDC sub claim."
+  type        = string
+  default     = "1495127247"
+
+  validation {
+    condition     = can(regex("^[0-9]+$", var.github_repo_id))
+    error_message = "github_repo_id must be the numeric repository ID."
+  }
+}
+
+# What infra/ is allowed to manage.
+
+variable "project_tag" {
+  description = "Value of the Project tag on everything infra/ creates. gha-cleanup may terminate only instances with this tag."
+  type        = string
+  default     = "lab"
+}
+
+variable "infra_name_prefix" {
+  description = "Name prefix of the IAM roles and instance profiles infra/ may manage (<prefix>-*)."
+  type        = string
+  default     = "lab"
+}
+
+variable "state_key" {
+  description = "Object key of the infra/ state in the state bucket."
+  type        = string
+  default     = "envs/lab/terraform.tfstate"
+}
+
+variable "allowed_instance_types" {
+  description = "Instance types gha-apply may launch. Anything else is denied."
+  type        = list(string)
+  default     = ["m7i-flex.large"]
+}
+
+variable "max_volume_size_gb" {
+  description = "Largest EBS volume gha-apply may create, in GiB."
+  type        = number
+  default     = 30
+}
+
+# Cost alerts.
+
+variable "budget_email" {
+  description = "Email address for the AWS Budgets alerts. Set it in terraform.tfvars, which is gitignored."
+  type        = string
+  sensitive   = true
+
+  validation {
+    condition     = can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", var.budget_email))
+    error_message = "budget_email must be an email address."
+  }
+}
+
+variable "budget_alert_thresholds_usd" {
+  description = "Monthly actual-cost thresholds in USD. The highest one is also the budget limit."
+  type        = list(number)
+  default     = [5, 10, 25]
+
+  validation {
+    condition     = length(var.budget_alert_thresholds_usd) >= 1 && length(var.budget_alert_thresholds_usd) <= 5
+    error_message = "AWS Budgets allows 1 to 5 notifications per budget."
+  }
+}
