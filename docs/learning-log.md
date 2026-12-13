@@ -19,7 +19,16 @@ repo:pdobesh@354404008/projekt41@1495127247:environment:cleanup
 
 `aud` must be `sts.amazonaws.com`.
 
-**Observed values.** To be filled in from the `oidc-claims` workflow runs.
+**Observed values.** All four match the expected values exactly. Every token had `aud = sts.amazonaws.com` and `iss = https://token.actions.githubusercontent.com`. No run log contains the token.
+
+| Run | Trigger | `sub` |
+|---|---|---|
+| [49124398110](https://github.com/pdobesh/projekt41/actions/runs/49124398110) | pull request 2 | `repo:pdobesh@354404008/projekt41@1495127247:pull_request` |
+| [49124498903](https://github.com/pdobesh/projekt41/actions/runs/49124498903) | manual on `main`, no environment | `repo:pdobesh@354404008/projekt41@1495127247:ref:refs/heads/main` |
+| same run | environment `prod`, after the owner's approval | `repo:pdobesh@354404008/projekt41@1495127247:environment:prod` |
+| same run | environment `cleanup` | `repo:pdobesh@354404008/projekt41@1495127247:environment:cleanup` |
+
+Two details worth remembering. A job with an environment gets the `environment:` form of `sub`, not the `ref:` form, even though it runs on `main`; the branch is only visible in the separate `ref` claim. And the pull request token says `pull_request` without the branch or pull request number, so a trust policy cannot tell pull requests apart by `sub`.
 
 **What changed.** The trust policies in `bootstrap/` are built from the observed values, not from documentation examples. The probe workflow stays available for debugging.
 

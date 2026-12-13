@@ -11,9 +11,9 @@ Repository: https://github.com/pdobesh/projekt41 (public, created 2026-12-13 14:
 |---|---|
 | Owner / owner ID | `pdobesh` / `354404008` |
 | Repository / repository ID | `projekt41` / `1495127247` |
-| Expected OIDC `sub` prefix (new format, repo created after 2026-07-15) | `repo:pdobesh@354404008/projekt41@1495127247:` |
+| OIDC `sub` prefix (new format, repo created after 2026-07-15) | `repo:pdobesh@354404008/projekt41@1495127247:` |
 
-The expected prefix is read from the GitHub API. Confirm it with the Phase 1 probe before writing the trust policies.
+The prefix was confirmed by the Phase 1 probe on 2026-12-13 for all four cases (`pull_request`, `ref:refs/heads/main`, `environment:prod`, `environment:cleanup`), with `aud = sts.amazonaws.com`. The observed values and run links are in `docs/learning-log.md`. Build the trust policies from those values.
 
 The repository was deleted and created again on 2026-12-13, so its ID changed. A merge commit made by GitHub had put the owner's account email into the public history. Since then the account keeps its email private and the ruleset allows only rebase merges, which keep each commit's own (noreply) author. This is also why the new-format `sub` matters: the old repository's name is reused, but its ID is not, so a trust policy built for the old ID would reject the new repository.
 
@@ -139,13 +139,15 @@ Everything in section 2. Record the account ID, region, and the GitHub `owner/re
 
 **Checkpoint:** `aws sts get-caller-identity --profile lab-admin` works; the repo exists with both environments.
 
-### Phase 1 — Repository skeleton
-- `.gitignore`, `.terraform-version`, `README.md` (one paragraph + link to this plan), `docs/learning-log.md`, empty ADR files with the standard ADR template (Context / Decision / Consequences).
-- `.github/workflows/oidc-claims.yml`: `workflow_dispatch`, `permissions: id-token: write`, one step with `actions/github-script` that calls `core.getIDToken('sts.amazonaws.com')`, base64-decodes the **payload only**, and prints `sub`, `aud`, `repository`, `repository_id`, `repository_owner_id`, `ref`, `environment`. Add a second job with `environment: prod` and a third with `environment: cleanup` so all three `sub` shapes are captured. Never print the raw token.
+### Phase 1 — Repository skeleton (done 2026-12-13)
+- `.gitignore`, `.terraform-version`, `README.md` (one paragraph + link to this plan), `docs/learning-log.md`, ADR files 0001 and 0002 as drafts.
+- `.github/workflows/oidc-claims.yml`: runs on a pull request that changes it and on `workflow_dispatch`. It requests the token with `curl` (no third-party action), masks it at once, decodes the **payload only**, and prints `sub`, `aud`, `iss`, `repository`, `repository_id`, `repository_owner`, `repository_owner_id`, `ref`, `environment`, `event_name`, `job_workflow_ref`. A matrix job runs the same in `environment: prod` and `environment: cleanup`, only on `main`. Never prints the raw token.
+- Kept as a debugging tool for now; decide in Phase 7 whether to delete it or keep it manual-only.
 
 **Checkpoint:** the probe run shows the real `sub` values. Expected for a repository created after 15 Jul 2026:
 `repo:OWNER@<owner-id>/REPO@<repo-id>:pull_request`, `...:ref:refs/heads/main`, `...:environment:prod`, `...:environment:cleanup`; `aud = sts.amazonaws.com`.
 Write the OIDC `sub` entry into `docs/learning-log.md` now, while it is fresh.
+Passed on 2026-12-13: all four values observed exactly as expected; the learning-log entry is written.
 
 ### Phase 2 — Bootstrap (owner applies locally)
 Files in `bootstrap/`:

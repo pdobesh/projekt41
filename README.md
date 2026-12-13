@@ -9,7 +9,7 @@ The full plan, phases, decisions and acceptance checks are in [PLAN.md](PLAN.md)
 | Phase | State |
 |---|---|
 | 0. Prerequisites | GitHub side done; AWS account pending |
-| 1. Repository skeleton and OIDC claims probe | in progress |
+| 1. Repository skeleton and OIDC claims probe | done: all four `sub` values confirmed |
 | 2 to 7 | not started |
 
 ## Layout
