@@ -11,7 +11,7 @@ Its own state stays local in `bootstrap/terraform.tfstate`. That file is gitigno
 
 ## Before the first apply
 
-- AWS account ready as in Phase 0 of `PLAN.md`: MFA on the root user, no root access keys, the write profile `tf-admin` for this apply.
+- AWS account ready as in Phase 0 of `PLAN.md`: no root access keys (root MFA is an accepted risk on the free plan, see Phase 0), MFA on the console sign-in, the write profile `tf-admin` for this apply.
 - The EC2 vCPU quota for on-demand standard instances in `eu-north-1` is at least 2.
 - Terraform matching `.terraform-version`.
 
