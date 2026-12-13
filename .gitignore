@@ -1,0 +1,30 @@
+# Terraform working directories and state
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Bootstrap inputs stay on the owner's machine (account ID, email for budgets)
+bootstrap/terraform.tfvars
+bootstrap/*.auto.tfvars
+
+# Cluster access: the kubeconfig is never committed
+kubeconfig*
+k3s.yaml
+*.kubeconfig
+
+# Local tooling
+.env
+.env.*
+.claude/settings.local.json
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

@@ -1,0 +1,331 @@
+# Plan: Brief 1 — Platform without keys
+
+Terraform-managed AWS base + GitHub Actions pipeline that authenticates with OIDC (no AWS keys anywhere),
+plans on pull requests, applies only after approval, and runs one k3s node that can be switched on and off.
+
+Status: planning. Working folder: `C:\pokusy\projekt41`.
+
+Repository: https://github.com/pdobesh/projekt41 (public, created 2026-12-13, empty, default branch `main`).
+
+| Field | Value |
+|---|---|
+| Owner / owner ID | `pdobesh` / `354404008` |
+| Repository / repository ID | `projekt41` / `1495085168` |
+| Expected OIDC `sub` prefix (new format, repo created after 2026-07-15) | `repo:pdobesh@354404008/projekt41@1495085168:` |
+
+The expected prefix is read from the GitHub API. Confirm it with the Phase 1 probe before writing the trust policies.
+
+---
+
+## 0. Target picture
+
+```
+GitHub (public repo)                              AWS account (free plan, eu-central-1)
+┌──────────────────────────────┐                  ┌────────────────────────────────────┐
+│ PR  ──► terraform.yml        │   OIDC token     │ IAM OIDC provider                  │
+│         fmt/validate/test    │ ───────────────► │   role gha-plan     (read + lock)  │
+│         trivy / plan comment │  sub+aud checked │   role gha-apply    (env prod)     │
+│ main ─► plan ─► [approve] ─► │                  │   role gha-cleanup  (env cleanup)  │
+│         apply (env prod)     │                  │                                    │
+│ manual  session.yml on/off   │                  │ S3 state bucket (versioned, SSE,   │
+│ nightly reaper.yml  off      │                  │   TLS-only, .tflock locking)       │
+│ weekly  drift.yml   issue    │                  │ VPC / public subnet / IGW / SG(no  │
+└──────────────────────────────┘                  │   inbound) / EC2 m7i-flex.large    │
+                                                  │   k3s, SSM only, count 0|1         │
+Owner laptop ── SSM port-forward 6443 ──► k3s     │ Budgets 5 / 10 / 25 USD            │
+                                                  └────────────────────────────────────┘
+```
+
+Nothing listens on the internet. The only way in is AWS Systems Manager (SSM) Session Manager.
+
+---
+
+## 1. Decisions fixed up front
+
+| Topic | Decision | Why |
+|---|---|---|
+| Region | `eu-central-1` (Frankfurt). Every IAM policy carries `aws:RequestedRegion` = eu-central-1 (IAM, S3 bucket policy, Budgets, STS are global and excluded from the condition). | Closest region; one region keeps the blast radius and the policies small. |
+| Terraform | Pin one exact 1.x version in `.terraform-version` and in `setup-terraform`. `required_version = ">= 1.11"` (first GA of `use_lockfile`). | A saved plan can only be applied by the same Terraform version. |
+| AWS provider | `~> 6.0`, lock file `.terraform.lock.hcl` committed. | Reproducible CI. |
+| State | One bucket, key `envs/lab/terraform.tfstate`, `use_lockfile = true`, no DynamoDB. `bootstrap/` keeps **local** state, gitignored, backed up by the owner. | DynamoDB locking is deprecated. Bootstrap state in the bucket it creates is a chicken-and-egg problem not worth solving for one owner. |
+| Naming / tags | Prefix `lab-`. Tags `Project=lab`, `Environment=lab`, `ManagedBy=terraform`. | IAM conditions on `ec2:ResourceTag/Project` and on `lab-*` ARNs. |
+| OS / AMI | Ubuntu 24.04 LTS, `data "aws_ssm_parameter"` on `/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id`. | Public parameter, no hard-coded AMI ID, SSM agent preinstalled. |
+| k3s | Pinned `INSTALL_K3S_VERSION` (pick the current stable at implementation time), `--disable traefik --disable servicelb`. | Reproducible; ingress and LB are out of scope. |
+| Node default | `node_enabled = false` in `infra/envs/lab`. Only `session.yml start` passes `true`. | The reaper and every apply from `main` leave the node off. Nothing runs by accident. |
+| On/off semantics | `count = 0|1` on `aws_instance` → terminate / recreate. Each session is a fresh install (~3 min). | Matches the brief; no volume cost while off; clean lab every time. |
+| Public IP | Auto-assigned public IPv4 (no Elastic IP), egress only, no NAT gateway. | NAT ≈ 35 USD/month; an EIP bills while unattached. |
+| Approval gate | GitHub environment `prod` with required reviewer = owner. Apply uses the plan file produced on `main`, uploaded as an artifact. | The approver sees exactly what will be applied. |
+
+---
+
+## 2. Prerequisites and owner-only tasks
+
+The AI never does these. Tick them off before Phase 2.
+
+### AWS
+- [ ] New AWS account on the **free plan** (accounts since 15 Jul 2025: 100 USD credit at sign-up, up to 200 USD, expires after 6 months or when credits are gone, then the account closes unless upgraded). This lab must finish inside that window.
+- [ ] Root user: MFA on, no access keys. Daily work with an IAM Identity Center user (or an IAM user with MFA) via `aws configure sso` / named profile `lab-admin`.
+- [ ] Check `m7i-flex.large` is launchable on this account: `aws ec2 describe-instance-types --filters Name=free-tier-eligible,Values=true --region eu-central-1`. It is on the free-tier list for new accounts.
+- [ ] Service Quotas: "Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances" ≥ 2 vCPU in eu-central-1. Request an increase early if lower.
+- [ ] Email address for budget alerts (will need confirmation).
+
+### GitHub
+- [x] Create the **public** repository (private repos on the free plan do not get environment protection rules). Done 2026-12-13.
+- [ ] Install Git for Windows (not present on this machine on 2026-12-13).
+- [ ] Add the `workflow` scope to the `gh` token: `gh auth refresh -h github.com -s workflow`. Without it, pushing files under `.github/workflows/` over HTTPS is rejected.
+- [ ] Branch protection / ruleset on `main`: pull request required, status checks `terraform / plan` required, no force push.
+- [ ] Environments: `prod` (required reviewer: owner, optional wait timer 0), `cleanup` (no reviewers — the reaper runs unattended).
+- [ ] Actions settings: allow only GitHub-owned and selected verified actions; default `GITHUB_TOKEN` permissions read-only.
+
+### Local tools
+- [ ] Terraform (pinned version), AWS CLI v2, Session Manager plugin, kubectl, `gh`, optionally `trivy` and `tflint`.
+
+---
+
+## 3. Repository layout
+
+```
+.
+├── .github/workflows/
+│   ├── oidc-claims.yml      # temporary probe: prints token claims, not the token (delete after bootstrap)
+│   ├── terraform.yml        # PR: fmt/validate/test/trivy/plan+comment · main: plan → approve → apply
+│   ├── session.yml          # manual start/stop of the node (env prod)
+│   ├── reaper.yml           # nightly node_enabled=false (env cleanup)
+│   └── drift.yml            # weekly refresh-only plan, opens an issue on drift
+├── bootstrap/               # owner applies once, local state
+│   ├── main.tf  providers.tf  variables.tf  outputs.tf
+│   ├── state_bucket.tf      # S3 bucket + versioning + SSE-S3 + PAB + TLS-only policy
+│   ├── oidc.tf              # IAM OIDC provider for token.actions.githubusercontent.com
+│   ├── role_plan.tf  role_apply.tf  role_cleanup.tf
+│   └── budgets.tf
+├── infra/
+│   ├── modules/
+│   │   ├── network/         # VPC, public subnet, IGW, route table, SG (ingress = [])
+│   │   │   └── tests/network.tftest.hcl
+│   │   └── k3s-node/        # EC2, IMDSv2, instance profile, user_data, count = node_enabled ? 1 : 0
+│   │       ├── user_data.sh.tftpl
+│   │       └── tests/k3s_node.tftest.hcl
+│   └── envs/lab/
+│       ├── backend.tf       # s3 backend, use_lockfile = true
+│       ├── main.tf  variables.tf  outputs.tf  (output: instance_id)
+│       └── lab.tfvars
+├── docs/
+│   ├── access.md            # SSM port forwarding to 6443, kubeconfig handling
+│   ├── learning-log.md
+│   └── adr/
+│       ├── 0001-k3s-not-eks.md
+│       └── 0002-oidc-roles.md
+├── .trivyignore             # every suppressed finding has a one-line justification
+├── .gitignore               # .terraform/, *.tfstate*, *.tfplan, kubeconfig*, k3s.yaml
+├── .terraform-version
+├── PLAN.md
+└── README.md
+```
+
+---
+
+## 4. Phases
+
+Each phase ends with a checkpoint that must pass before the next one starts.
+
+### Phase 0 — Prerequisites (owner, ~1 evening)
+Everything in section 2. Record the account ID, region, and the GitHub `owner/repo` in `bootstrap/terraform.tfvars` (gitignored) and in `bootstrap/variables.tf` defaults where not sensitive.
+
+**Checkpoint:** `aws sts get-caller-identity --profile lab-admin` works; the repo exists with both environments.
+
+### Phase 1 — Repository skeleton
+- `.gitignore`, `.terraform-version`, `README.md` (one paragraph + link to this plan), `docs/learning-log.md`, empty ADR files with the standard ADR template (Context / Decision / Consequences).
+- `.github/workflows/oidc-claims.yml`: `workflow_dispatch`, `permissions: id-token: write`, one step with `actions/github-script` that calls `core.getIDToken('sts.amazonaws.com')`, base64-decodes the **payload only**, and prints `sub`, `aud`, `repository`, `repository_id`, `repository_owner_id`, `ref`, `environment`. Add a second job with `environment: prod` and a third with `environment: cleanup` so all three `sub` shapes are captured. Never print the raw token.
+
+**Checkpoint:** the probe run shows the real `sub` values. Expected for a repository created after 15 Jul 2026:
+`repo:OWNER@<owner-id>/REPO@<repo-id>:pull_request`, `...:ref:refs/heads/main`, `...:environment:prod`, `...:environment:cleanup`; `aud = sts.amazonaws.com`.
+Write the OIDC `sub` entry into `docs/learning-log.md` now, while it is fresh.
+
+### Phase 2 — Bootstrap (owner applies locally)
+Files in `bootstrap/`:
+- **State bucket**: `aws_s3_bucket`, `aws_s3_bucket_versioning` (Enabled), `aws_s3_bucket_server_side_encryption_configuration` (AES256), `aws_s3_bucket_public_access_block` (all four true), bucket policy with `Deny` when `aws:SecureTransport = false`. Optional lifecycle: expire noncurrent versions after 90 days.
+- **OIDC provider**: `aws_iam_openid_connect_provider` url `https://token.actions.githubusercontent.com`, client_id_list `["sts.amazonaws.com"]`. (Thumbprint is no longer validated by AWS for this provider, but the argument is still required by the resource — use the documented GitHub thumbprint.)
+- **Three roles** — see section 5. Trust policies are built from the `sub` values captured in Phase 1, using `StringEquals` on `aud` and `StringLike` on `sub`. Session duration 1 h.
+- **Budget**: one `aws_budgets_budget` (COST, MONTHLY, limit 25 USD) with three `notification` blocks, `threshold_type = "ABSOLUTE_VALUE"`, thresholds 5 / 10 / 25, `comparison_operator = GREATER_THAN`, `notification_type = ACTUAL`, email subscriber. Set `cost_types { include_credit = false }` so the budget tracks gross usage; otherwise credits net the cost to zero and nothing ever fires. One budget with three notifications stays inside the two free budgets.
+- Outputs: bucket name, three role ARNs → copy into repository **variables** (not secrets): `AWS_ACCOUNT_ID`, `AWS_REGION`, `TF_STATE_BUCKET`, `ROLE_PLAN_ARN`, `ROLE_APPLY_ARN`, `ROLE_CLEANUP_ARN`. Role ARNs are not secrets.
+
+**Checkpoint:** `terraform apply` in `bootstrap/` succeeds; bucket policy denies plain HTTP (`aws s3api get-bucket-policy`); budget shows in the console; confirmation email accepted; `bootstrap/terraform.tfstate` exists locally, is gitignored, and has a backup copy outside the repo.
+
+### Phase 3 — Terraform modules, environment, tests (local plan first)
+**`infra/modules/network`**
+- `aws_vpc` (10.42.0.0/16, DNS hostnames on), one `aws_subnet` (public, `map_public_ip_on_launch = true`), `aws_internet_gateway`, `aws_route_table` + default route + association.
+- `aws_security_group` with **`ingress = []` written explicitly** and one egress rule (all traffic). The explicit empty list makes the value known at plan time, so the test can assert on it; without it the attribute is unknown and the assertion errors.
+- Outputs: `vpc_id`, `subnet_id`, `security_group_id`.
+
+**`infra/modules/k3s-node`**
+- `data "aws_ssm_parameter" "ubuntu"` (public parameter above).
+- `aws_iam_role` (trust `ec2.amazonaws.com`) + `aws_iam_role_policy_attachment` to `arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore` + `aws_iam_instance_profile`, all named `lab-*`.
+- `aws_instance.this` with `count = var.node_enabled ? 1 : 0`, `instance_type = "m7i-flex.large"`, `root_block_device { volume_type = "gp3", volume_size = 30, encrypted = true, delete_on_termination = true }`, `metadata_options { http_endpoint = "enabled", http_tokens = "required", http_put_response_hop_limit = 1 }`, `user_data_replace_on_change = true`, `user_data = templatefile("user_data.sh.tftpl", { k3s_version = var.k3s_version })`.
+- `user_data.sh.tftpl`: `curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=${k3s_version} sh -s - server --disable traefik --disable servicelb --write-kubeconfig-mode 0644`. Nothing else.
+- Variables: `node_enabled` (bool), `k3s_version` (string, pinned default), `subnet_id`, `security_group_id`, `tags`.
+- Outputs: `instance_id = try(aws_instance.this[0].id, null)`.
+
+**`infra/envs/lab`**
+- `backend.tf`: `bucket`, `key = "envs/lab/terraform.tfstate"`, `region`, `encrypt = true`, `use_lockfile = true`.
+- Wires both modules, `output "instance_id"`.
+- `lab.tfvars`: `node_enabled = false`, `k3s_version = "..."`.
+
+**Tests (`command = plan`)** — use `mock_provider "aws" {}` with `override_data` for the SSM parameter, so tests need no AWS credentials and run before `plan` in the pipeline:
+- `network.tftest.hcl`: `length(aws_security_group.this.ingress) == 0`.
+- `k3s_node.tftest.hcl` with `variables { node_enabled = true }`:
+  `aws_instance.this[0].metadata_options[0].http_tokens == "required"`,
+  `aws_instance.this[0].metadata_options[0].http_put_response_hop_limit == 1`,
+  `aws_instance.this[0].root_block_device[0].encrypted == true`,
+  `aws_instance.this[0].root_block_device[0].volume_type == "gp3"`.
+- Optional negative test: `node_enabled = false` → `length(aws_instance.this) == 0`.
+
+**Checkpoint:** locally with `lab-admin`: `terraform fmt -check`, `validate`, `test` (≥ 3 assertions pass), `trivy config infra` (HIGH/CRITICAL clean or justified in `.trivyignore`), `terraform plan -var-file=lab.tfvars` shows VPC + networking + IAM, **zero instances**. Do **not** apply locally — the first apply goes through the pipeline so the role permissions get tested.
+
+### Phase 4 — PR pipeline and first apply
+`terraform.yml`:
+- Triggers: `pull_request` (paths `infra/**`, `.github/workflows/terraform.yml`) and `push` to `main` (same paths). `concurrency: terraform-lab` (no cancel) so two runs never race on the state.
+- Job `check` (no AWS): `setup-terraform` with `terraform_wrapper: false`, `fmt -check -recursive`, `init -backend=false`, `validate`, `terraform test` in both module dirs, Trivy config scan (`exit-code: 1`, `severity: HIGH,CRITICAL`, `trivyignores: .trivyignore`).
+- Job `plan` (needs `check`): `permissions: id-token: write, contents: read, pull-requests: write`; `aws-actions/configure-aws-credentials` with `role-to-assume: ${{ vars.ROLE_PLAN_ARN }}`; `terraform init`; `terraform plan -var-file=lab.tfvars -out=tfplan -no-color -detailed-exitcode`; on PR post `terraform show -no-color tfplan` as a sticky comment (truncate to 60 000 chars, link to the run); write the same into `$GITHUB_STEP_SUMMARY`; on `main` upload `tfplan` as an artifact (retention 1 day).
+- Job `apply` (only on `main`, needs `plan`, `environment: prod`): assume `ROLE_APPLY_ARN`, `terraform init`, download `tfplan`, `terraform apply tfplan`. The environment gate pauses here until the owner approves.
+- Fork PRs get no `id-token`, so the plan job fails for forks. Acceptable for a solo repo; never switch to `pull_request_target`.
+
+Steps:
+1. Open the PR with Phase 3 code. Expect: checks green, plan comment appears, merge blocked until review.
+2. Merge. Expect: plan on `main` → apply waits for approval → approve → apply creates network + IAM, no instance.
+
+**Checkpoint:** acceptance check 1 passes (plan comment, approval wait, successful apply). Fix every `AccessDenied` by adding the exact action to the role in `bootstrap/` and re-applying bootstrap locally — that is how the policy becomes least-privilege by evidence, not by guessing.
+
+### Phase 5 — Session on/off and access
+`session.yml`: `workflow_dispatch` with input `action` (`start` | `stop`), `environment: prod`, `concurrency: terraform-lab`, assume `ROLE_APPLY_ARN`, `terraform apply -var-file=lab.tfvars -var="node_enabled=<true|false>" -auto-approve`, then print `terraform output instance_id` into the step summary.
+
+`docs/access.md`:
+1. `aws ssm describe-instance-information` → the node is `Online` (allow ~2 min after launch for the agent + k3s).
+2. Fetch the kubeconfig once per session through an SSM shell: `aws ssm start-session --target <id>` → `sudo cat /etc/rancher/k3s/k3s.yaml`; save as `~/.kube/lab-k3s.yaml`, replace `127.0.0.1` server address only if needed (k3s already issues the cert for `127.0.0.1`/`localhost`, so the port-forward target matches). Never inside the repo; `.gitignore` covers `kubeconfig*` and `k3s.yaml`.
+3. `aws ssm start-session --target <id> --document-name AWS-StartPortForwardingSession --parameters '{"portNumber":["6443"],"localPortNumber":["6443"]}'`.
+4. `KUBECONFIG=~/.kube/lab-k3s.yaml kubectl get nodes` → `Ready`.
+5. Stop with `session.yml stop`. A new session gets a **new instance ID**; the kubeconfig's CA changes too, so step 2 repeats every session.
+
+**Checkpoint:** acceptance checks 2 and 5 pass (SSM lists the node, `kubectl get nodes` Ready through SSM, no running instance after stop). Note the real wall-clock time from `start` to `Ready` in the learning log.
+
+### Phase 6 — Reaper and drift
+`reaper.yml`: `schedule: cron '0 23 * * *'` (UTC, i.e. midnight/1 am Prague) + `workflow_dispatch`, `environment: cleanup`, `concurrency: terraform-lab`, assume `ROLE_CLEANUP_ARN`, `terraform apply -var-file=lab.tfvars -var=node_enabled=false -auto-approve`. When the node is already off this is a no-op. If anything else drifted, the apply fails loudly because the role cannot create — that is intended; fix through a PR.
+
+`drift.yml`: `schedule: cron '0 6 * * 1'` + `workflow_dispatch`, assume `ROLE_PLAN_ARN`, `terraform plan -refresh-only -detailed-exitcode -var-file=lab.tfvars`; on exit code 2, `permissions: issues: write` and `actions/github-script` opens an issue labelled `drift` with the plan output, unless an open `drift` issue already exists (then comment on it).
+
+**Checkpoint:** run the reaper manually while the node is on → node gone. Run drift manually → exit 0, no issue. Create drift by hand (add a tag in the console) → issue opened. Remove the manual change.
+
+### Phase 7 — Hardening, documentation, acceptance
+- Delete `oidc-claims.yml` (or keep it `workflow_dispatch`-only and documented as a debugging tool).
+- Review the three roles: every statement broader than a single resource gets a comment with the reason (brief requirement).
+- `docs/adr/0001-k3s-not-eks.md`: EKS control plane ≈ 0.10 USD/h ≈ 73 USD/month alone; the brief proves Terraform/CI/IAM, not managed Kubernetes; k3s on one node is enough for Brief 2.
+- `docs/adr/0002-oidc-roles.md`: why three roles instead of one, what each trust policy pins (`aud`, `sub` with environment), why the reaper runs unattended with a destroy-only role.
+- `README.md`: architecture picture, workflow table, how to start/stop a session, cost note, link to access.md.
+- Run the full acceptance list (section 8). Do the understanding check aloud (section 9).
+
+---
+
+## 5. IAM design (bootstrap)
+
+| Role | Trust: `aud` = `sts.amazonaws.com` and `sub` like… | Permissions |
+|---|---|---|
+| `gha-plan` | `repo:OWNER@ID/REPO@ID:pull_request`, `repo:OWNER@ID/REPO@ID:ref:refs/heads/main` | `ec2:Describe*`, `iam:GetRole`, `iam:GetInstanceProfile`, `iam:ListAttachedRolePolicies`, `iam:ListRolePolicies`, `iam:GetRolePolicy`, `iam:ListInstanceProfilesForRole` on `lab-*`, `ssm:GetParameter(s)` on `arn:aws:ssm:eu-central-1::parameter/aws/service/canonical/*`. State: `s3:ListBucket` on the bucket; `s3:GetObject` on `envs/lab/terraform.tfstate`; `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` on `envs/lab/terraform.tfstate.tflock`. |
+| `gha-apply` | `repo:OWNER@ID/REPO@ID:environment:prod` | Everything `gha-plan` has, plus: `ec2:*` with condition `aws:RequestedRegion = eu-central-1` (documented as the one broad statement; EC2 has no sane per-resource split for first-time creation); `iam:CreateRole`, `DeleteRole`, `TagRole`, `AttachRolePolicy`, `DetachRolePolicy`, `CreateInstanceProfile`, `DeleteInstanceProfile`, `AddRoleToInstanceProfile`, `RemoveRoleFromInstanceProfile` on `arn:aws:iam::ACCOUNT:role/lab-*` and `instance-profile/lab-*`; `iam:PassRole` on `role/lab-*` with `iam:PassedToService = ec2.amazonaws.com`; `s3:PutObject` on the state key. Explicit `Deny`: `iam:CreateUser`, `iam:CreateAccessKey`, `iam:CreateLoginProfile`, `iam:*OpenIDConnectProvider*`, `organizations:*`, `account:*`, `budgets:*`, and `s3:*` on the bootstrap-state path. |
+| `gha-cleanup` | `repo:OWNER@ID/REPO@ID:environment:cleanup` | Everything `gha-plan` has (refresh needs to read every resource in state), plus `ec2:TerminateInstances` with condition `ec2:ResourceTag/Project = lab`, and `s3:PutObject` on the state key (the apply must record the removal). No `RunInstances`, no `iam:Create*`, no `Create*` of any kind. |
+
+Notes
+- AWS IAM can only condition on `sub` and `aud` (plus a few standard OIDC keys) for this provider — not on `repository_id`. That is why the trust policy must be built from the real `sub` string, which for new repositories carries the numeric IDs. Pin the full prefix, never `repo:*`.
+- If GitHub ever changes the format again, the probe workflow from Phase 1 is the diagnostic. Keep the learning-log entry.
+- Enable CloudTrail is **not** in scope, but the default 90-day event history is enough to see which action was denied.
+
+---
+
+## 6. Workflow summary
+
+| Workflow | Trigger | Environment | Role | Does |
+|---|---|---|---|---|
+| `oidc-claims.yml` | manual | none / prod / cleanup | none | Prints decoded ID-token claims. Temporary. |
+| `terraform.yml` | PR, push to `main` | `prod` for apply only | plan → `gha-plan`, apply → `gha-apply` | fmt, validate, test, Trivy, plan + PR comment; on `main` plan → approval → apply of the saved plan. |
+| `session.yml` | manual (`start`/`stop`) | `prod` | `gha-apply` | `node_enabled = true|false`. |
+| `reaper.yml` | nightly + manual | `cleanup` | `gha-cleanup` | `node_enabled = false`, unattended. |
+| `drift.yml` | weekly + manual | none | `gha-plan` | `plan -refresh-only -detailed-exitcode`; opens/updates a `drift` issue. |
+
+Common to all: `permissions` declared per job (default none), `id-token: write` only where a role is assumed, `concurrency: terraform-lab`, actions pinned to a major tag now and to a commit SHA in Phase 7, `TF_IN_AUTOMATION=1`, `TF_INPUT=0`.
+
+---
+
+## 7. Cost model and controls
+
+| Item | Price (eu-central-1, on-demand, approx.) | When billed |
+|---|---|---|
+| EC2 `m7i-flex.large` | ≈ 0.115 USD/h | only while the node is on |
+| gp3 root 30 GB | ≈ 0.10 USD/GB-month → ≈ 0.10 USD/day | only while the instance exists |
+| Public IPv4 | 0.005 USD/h | only while the node is on |
+| S3 state, SSM, IAM, OIDC, Budgets (1) | ≈ 0 | always |
+| VPC, subnet, IGW, SG | 0 | always |
+
+Two hours a day ≈ 0.25 USD/day ≈ 7–8 USD/month. A node forgotten for a month ≈ 90 USD — that is what the reaper and the 5/10/25 USD alerts exist for. Account is on the free plan: usage is paid from the credit, the budget tracks gross usage (`include_credit = false`), the whole lab has to be finished before the 6-month plan expiry.
+
+---
+
+## 8. Acceptance checklist (from the brief)
+
+- [ ] A pull request shows the plan as a comment; the merge waits for approval; the apply succeeds.
+- [ ] `aws ssm describe-instance-information` lists the node; `kubectl get nodes` shows `Ready` through SSM port forwarding.
+- [ ] `git grep -nE "AKIA|aws_secret_access_key"` finds nothing; the repository has no AWS secrets (GitHub Secrets list is empty; only variables).
+- [ ] `terraform test` passes with at least three assertions.
+- [ ] After `session.yml stop`, `aws ec2 describe-instances --filters Name=instance-state-name,Values=running` returns no instance.
+- [ ] `docs/adr/0001-k3s-not-eks.md` and `docs/adr/0002-oidc-roles.md` exist; `docs/learning-log.md` has the OIDC `sub` entry.
+
+Additional checks worth doing
+- [ ] `gha-cleanup` cannot `RunInstances` (test with the role's permission simulator or by a deliberately wrong `-var node_enabled=true` in a manual reaper run — it must fail).
+- [ ] The state bucket rejects `--no-verify-ssl` / plain HTTP access.
+- [ ] Trivy config scan is green or every suppression in `.trivyignore` has a justification.
+
+---
+
+## 9. Understanding check (owner, aloud, in English, no notes)
+
+Answers are deliberately not written here.
+
+1. How does GitHub Actions get AWS credentials without a stored key?
+2. What exactly does the trust policy of `gha-apply` check?
+3. What does `use_lockfile` do, and what happens when two runs start at the same time?
+4. Why is there no inbound rule and no NAT gateway, and how do you still reach the node?
+5. What would you change for production?
+
+---
+
+## 10. Risks and known pitfalls
+
+| # | Risk | Mitigation |
+|---|---|---|
+| 1 | **New OIDC `sub` format.** Repositories created (or renamed / transferred) after 15 Jul 2026 send `repo:OWNER@OWNER-ID/REPO@REPO-ID:...`. Name-only trust policies fail with `Not authorized to perform sts:AssumeRoleWithWebIdentity`. | Phase 1 probe; build trust policies from the real string; check `aud`. |
+| 2 | `.tflock` permissions missing → `init`/`plan` fails on lock acquisition. | `GetObject`, `PutObject`, `DeleteObject` on the `.tflock` key for all three roles. |
+| 3 | Low EC2 vCPU quota on a new account. | Check Service Quotas in Phase 0, request increase early. |
+| 4 | Free plan ends after 6 months or when credits run out; the account closes. | Timebox the brief; budgets with `include_credit = false`; nothing persistent lives in the account. |
+| 5 | Trivy flags the public IP, missing VPC flow logs, open egress. | `.trivyignore` with one-line justifications; these are deliberate design choices documented in the README. |
+| 6 | `terraform test` fails with "unknown value" on the SG ingress. | Write `ingress = []` explicitly; use `mock_provider`. |
+| 7 | Merge to `main` turns the node off (default `false`), and a PR plan opened while the node runs shows "1 to destroy". | Documented behaviour; start a session after the merge. Optional later improvement: keep the desired state in a repository variable that `session.yml` updates and all workflows read. |
+| 8 | Saved plan rejected by `apply` ("plan was created with a different version"). | Pin one Terraform version in `.terraform-version` and `setup-terraform`. Plan artifact retention 1 day. |
+| 9 | `user_data` change → instance replacement. | Accepted (brief); `user_data_replace_on_change = true` makes it explicit. |
+| 10 | IMDSv2 hop limit 1 means pods cannot reach the instance metadata. | Intended; nothing in scope needs IMDS from inside a pod. Note it in access.md. |
+| 11 | Reaper runs unattended with apply rights. | Role can only terminate tagged instances and update state; any other change fails. |
+| 12 | Fork PRs cannot assume the plan role (no ID token). | Accepted for a solo public repo; never use `pull_request_target`. |
+| 13 | Two workflows running at once (e.g. reaper during a session apply). | `concurrency: terraform-lab` in every workflow plus the S3 lock file. |
+| 14 | `gha-apply` drifting towards `AdministratorAccess` during debugging. | Add actions one `AccessDenied` at a time; the single broad statement (`ec2:*` in-region) is documented. |
+
+---
+
+## 11. Out of scope (Brief 2 and later)
+
+Application workloads, Flux / GitOps, monitoring, ingress, persistent storage, multiple nodes, a second environment.
+
+---
+
+## Sources checked on 2026-12-13
+
+- GitHub changelog, immutable subject claims for Actions OIDC tokens (2026-04-23; default for new repos from 2026-07-15): https://github.blog/changelog/2026-04-23-immutable-subject-claims-for-github-actions-oidc-tokens/
+- Terraform S3 backend, `use_lockfile` permissions: https://developer.hashicorp.com/terraform/language/backend/s3
+- AWS Free Tier FAQ (credit-based plan, 6 months): https://aws.amazon.com/free/faqs/
+- EC2 free-tier-eligible instance types for accounts created on or after 2025-07-15 (includes `m7i-flex.large`): https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-free-tier-usage.html
+- `m7i-flex.large` on-demand price, eu-central-1 ≈ 0.115 USD/h: https://www.devzero.io/instances/aws/m7i-flex.large (verify in the AWS pricing calculator)

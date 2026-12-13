@@ -1,0 +1,6 @@
+# Keep LF in the working tree on Windows too.
+# user_data.sh breaks on the EC2 node with CRLF, and terraform fmt -check in CI (Linux) expects LF.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
