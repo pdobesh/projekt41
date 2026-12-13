@@ -22,7 +22,12 @@ locals {
   state_object_arn  = "${local.state_bucket_arn}/${var.state_key}"
   lock_object_arn   = "${local.state_object_arn}.tflock"
 
+  # Read access covers every <prefix>-* role and profile; write access only the node's.
   infra_role_arn    = "arn:aws:iam::${local.account_id}:role/${var.infra_name_prefix}-*"
   infra_profile_arn = "arn:aws:iam::${local.account_id}:instance-profile/${var.infra_name_prefix}-*"
   pipeline_role_arn = "arn:aws:iam::${local.account_id}:role/gha-*"
+
+  node_role_name   = "${var.infra_name_prefix}-node"
+  node_role_arn    = "arn:aws:iam::${local.account_id}:role/${local.node_role_name}"
+  node_profile_arn = "arn:aws:iam::${local.account_id}:instance-profile/${local.node_role_name}"
 }

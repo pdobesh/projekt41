@@ -50,9 +50,14 @@ variable "project_tag" {
 }
 
 variable "infra_name_prefix" {
-  description = "Name prefix of the IAM roles and instance profiles infra/ may manage (<prefix>-*)."
+  description = "Name prefix of the resources infra/ manages. The node role and its instance profile are named <prefix>-node."
   type        = string
   default     = "lab"
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{1,20}$", var.infra_name_prefix)) && !startswith(var.infra_name_prefix, "gha")
+    error_message = "Use 2-21 lowercase letters, digits or hyphens, starting with a letter and not with \"gha\" (the pipeline roles' prefix)."
+  }
 }
 
 variable "state_key" {

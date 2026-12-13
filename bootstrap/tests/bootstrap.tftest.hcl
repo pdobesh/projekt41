@@ -147,10 +147,55 @@ run "permissions_stay_least_privilege" {
 
   assert {
     condition = alltrue([
-      for sid in ["DenyCostCommitments", "DenyOtherInstanceTypes", "DenyLargeVolumes", "DenyIdentityAndAccountChanges", "DenyChangesToPipelineRoles"] :
+      for sid in [
+        "DenyCostlyResources",
+        "DenyOtherInstanceTypes",
+        "DenyInstancesWithoutImdsV2",
+        "DenyImdsHopLimitAboveOne",
+        "DenyLargeVolumes",
+        "DenyUnencryptedVolumes",
+        "DenyProvisionedIopsVolumeTypes",
+        "DenyIopsAboveGp3Baseline",
+        "DenyThroughputAboveGp3Baseline",
+        "DenyInPlaceInstanceChanges",
+        "DenyInboundRules",
+        "DenyDiskCopiesAndSharing",
+        "DenyAccountWideEc2Changes",
+        "DenyIdentityAndAccountChanges",
+        "DenyChangesToPipelineRoles",
+      ] :
       contains([for s in jsondecode(aws_iam_role_policy.pipeline["gha-apply/guardrails"].policy).Statement : s.Sid if s.Effect == "Deny"], sid)
     ])
     error_message = "gha-apply must keep all its Deny guardrails."
+  }
+
+  assert {
+    condition = alltrue([
+      for action in ["ec2:AuthorizeSecurityGroupIngress", "ec2:ModifyInstanceMetadataOptions", "ec2:ModifyInstanceAttribute", "ec2:CreateNatGateway", "iam:CreateAccessKey"] :
+      anytrue([
+        for s in jsondecode(aws_iam_role_policy.pipeline["gha-apply/guardrails"].policy).Statement :
+        s.Effect == "Deny" && contains(flatten([try(s.Action, [])]), action) && try(s.Condition, null) == null
+      ])
+    ])
+    error_message = "gha-apply must be denied, without conditions, inbound rules, in-place instance changes, NAT gateways and access keys."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for s in jsondecode(aws_iam_role_policy.pipeline["gha-apply/manage"].policy).Statement : [
+        for r in flatten([s.Resource]) : !strcontains(r, "*")
+      ] if startswith(flatten([s.Action])[0], "iam:")
+    ]))
+    error_message = "gha-apply may write only named IAM resources, no wildcards (a trust policy cannot be restricted by condition)."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for s in jsondecode(aws_iam_role_policy.pipeline["gha-apply/manage"].policy).Statement : [
+        for r in flatten([s.Resource]) : endswith(r, ":role/lab-node") || endswith(r, ":instance-profile/lab-node")
+      ] if startswith(flatten([s.Action])[0], "iam:")
+    ]))
+    error_message = "gha-apply may write only the role and instance profile lab-node."
   }
 
   assert {
@@ -160,6 +205,14 @@ run "permissions_stay_least_privilege" {
       if s.Action == "ec2:*"
     ])
     error_message = "ec2:* for gha-apply must be limited to eu-central-1."
+  }
+
+  assert {
+    condition = alltrue([
+      for role in ["gha-plan", "gha-apply", "gha-cleanup"] :
+      sum([for key, p in aws_iam_role_policy.pipeline : length(p.policy) if startswith(key, "${role}/")]) <= 10240
+    ])
+    error_message = "The inline policies of a role exceed the IAM limit of 10,240 characters together."
   }
 }
 
@@ -230,4 +283,14 @@ run "rejects_invalid_budget_email" {
   }
 
   expect_failures = [var.budget_email]
+}
+
+run "rejects_prefix_of_pipeline_roles" {
+  command = plan
+
+  variables {
+    infra_name_prefix = "gha-infra"
+  }
+
+  expect_failures = [var.infra_name_prefix]
 }

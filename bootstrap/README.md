@@ -39,17 +39,22 @@ Then:
 | Role | Trusted OIDC subject | Can do |
 |---|---|---|
 | `gha-plan` | `pull_request`, `ref:refs/heads/main` | Read what `infra/` manages; read and lock the state |
-| `gha-apply` | `environment:prod` | Change EC2 in one Region, manage `lab-*` roles and instance profiles, write the state |
-| `gha-cleanup` | `environment:cleanup` | Terminate instances tagged `Project = lab`, write the state |
+| `gha-apply` | `environment:prod` | Change EC2 in one Region, manage the role and instance profile `lab-node`, write the state |
+| `gha-cleanup` | `environment:cleanup` | Terminate instances tagged `Project = lab`, write the state (the reaper runs `terraform apply` with `node_enabled = false`) |
 
 Guardrails on `gha-apply`, as explicit Deny statements:
 
-- only the instance types in `allowed_instance_types` (default `m7i-flex.large`);
-- no EBS volume larger than `max_volume_size_gb` (default 30);
-- no NAT gateway, Elastic IP, reservations, dedicated hosts or Spot fleets;
+- only the instance types in `allowed_instance_types` (default `m7i-flex.large`), only with IMDSv2 required and hop limit 1;
+- EBS volumes only encrypted, at most `max_volume_size_gb` (default 30), no io1/io2, no IOPS or throughput above the gp3 baseline;
+- no in-place change of an instance or volume (type, size, metadata options, stop): the node is always replaced;
+- no inbound security group rules;
+- no snapshots, images or exports of disks, and no sharing of them;
+- no NAT gateway, Elastic IP, VPC endpoint, VPN, peering, Transit Gateway, reservations, dedicated hosts or Spot;
+- no account-wide EC2 changes (EBS default encryption, block public access, serial console);
 - no IAM users, access keys, policies or identity providers; no account, billing or budget changes;
-- no change at all to the `gha-*` roles;
-- `lab-*` roles can get only `AmazonSSMManagedInstanceCore`, and can be passed only to EC2.
+- no change at all to the `gha-*` roles.
+
+IAM write access covers one role and one instance profile, both named `lab-node` (output `node_role_name`). IAM cannot restrict the trust policy of a role being created, so the pipeline may not create any other role; `lab-node` is in the `infra/` state, where the weekly drift check would show a changed trust policy. The role can get only `AmazonSSMManagedInstanceCore` and can be passed only to EC2.
 
 The comments in `iam_policies.tf` explain every broad statement.
 
