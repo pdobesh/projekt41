@@ -73,9 +73,12 @@ The AI never does these. Tick them off before Phase 2.
 - [x] Create the **public** repository (private repos on the free plan do not get environment protection rules). Done 2026-12-13.
 - [x] Install Git for Windows. Done 2026-12-13 (per-user install, `%LOCALAPPDATA%\Programs\Git`). This repository commits with the GitHub noreply address set in the local git config.
 - [ ] Add the `workflow` scope to the `gh` token: `gh auth refresh -h github.com -s workflow`. Without it, pushing files under `.github/workflows/` over HTTPS is rejected.
-- [ ] Branch protection / ruleset on `main`: pull request required, status checks `terraform / plan` required, no force push.
-- [ ] Environments: `prod` (required reviewer: owner, optional wait timer 0), `cleanup` (no reviewers — the reaper runs unattended).
-- [ ] Actions settings: allow only GitHub-owned and selected verified actions; default `GITHUB_TOKEN` permissions read-only.
+- [x] Ruleset `main-protection` on the default branch (2026-12-13): pull request required with 0 approvals (a solo owner cannot approve their own pull request), no force push, no deletion, no bypass. Direct pushes to `main` are rejected.
+- [ ] Add the required status check `terraform / plan` to the ruleset after its first green run in Phase 4. Requiring a check that does not exist yet would block every merge.
+- [x] Environments (2026-12-13): `prod` with required reviewer `pdobesh`, self-review allowed, wait timer 0; `cleanup` with no reviewers (the reaper runs unattended). Both accept deployments only from branch `main`, so no other branch can get a token for `gha-apply` or `gha-cleanup`.
+- [x] Fork pull requests from all external contributors need approval before workflows run (2026-12-13).
+- [x] Default `GITHUB_TOKEN` permissions are read-only and Actions cannot approve pull requests (GitHub default, checked 2026-12-13).
+- [ ] Allowed actions: restrict to GitHub-owned and selected verified actions (currently `all`); turn on SHA pinning in Phase 7.
 
 ### Local tools
 - [ ] Terraform (pinned version), AWS CLI v2, Session Manager plugin, kubectl, `gh`, optionally `trivy` and `tflint`.

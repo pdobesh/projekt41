@@ -24,6 +24,8 @@ This repository is **public**. Every commit on every branch is published and sta
 
 ## Conventions
 
+- `main` is protected by the ruleset `main-protection`. Work on a branch and merge through a pull request; direct pushes to `main` are rejected.
+- The environments `prod` and `cleanup` accept deployments only from `main`.
 - Repository files are written in English.
 - AWS access in CI is OIDC only. No AWS secrets in GitHub Secrets; role ARNs and the bucket name are repository variables.
 - Owner-only steps in PLAN.md (AWS account, bootstrap apply, GitHub settings, approvals) are not done by Claude unless the owner asks.
