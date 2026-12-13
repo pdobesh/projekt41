@@ -20,9 +20,19 @@ kubeconfig*
 k3s.yaml
 *.kubeconfig
 
+# Keys and certificates
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+id_ecdsa*
+
 # Local tooling
 .env
 .env.*
+!.env.example
 .claude/settings.local.json
 .vscode/
 .idea/
