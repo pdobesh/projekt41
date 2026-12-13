@@ -150,6 +150,9 @@ run "permissions_stay_least_privilege" {
       for sid in [
         "DenyCostlyResources",
         "DenyOtherInstanceTypes",
+        "DenyDedicatedTenancy",
+        "DenyAmisFromOtherOwners",
+        "DenyStandaloneVolumes",
         "DenyInstancesWithoutImdsV2",
         "DenyImdsHopLimitAboveOne",
         "DenyLargeVolumes",
@@ -171,13 +174,21 @@ run "permissions_stay_least_privilege" {
 
   assert {
     condition = alltrue([
-      for action in ["ec2:AuthorizeSecurityGroupIngress", "ec2:ModifyInstanceMetadataOptions", "ec2:ModifyInstanceAttribute", "ec2:CreateNatGateway", "iam:CreateAccessKey"] :
+      for action in ["ec2:AuthorizeSecurityGroupIngress", "ec2:ModifyInstanceMetadataOptions", "ec2:ModifyInstanceAttribute", "ec2:CreateNatGateway", "ec2:CreateVolume", "iam:CreateAccessKey"] :
       anytrue([
         for s in jsondecode(aws_iam_role_policy.pipeline["gha-apply/guardrails"].policy).Statement :
         s.Effect == "Deny" && contains(flatten([try(s.Action, [])]), action) && try(s.Condition, null) == null
       ])
     ])
     error_message = "gha-apply must be denied, without conditions, inbound rules, in-place instance changes, NAT gateways and access keys."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.pipeline["gha-apply/guardrails"].policy).Statement :
+      s.Sid == "DenyAmisFromOtherOwners" && try(s.Condition.StringNotEquals["ec2:Owner"], []) == ["099720109477"]
+    ])
+    error_message = "gha-apply may launch only Canonical AMIs."
   }
 
   assert {
