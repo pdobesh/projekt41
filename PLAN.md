@@ -5,15 +5,17 @@ plans on pull requests, applies only after approval, and runs one k3s node that 
 
 Status: planning. Working folder: `C:\pokusy\projekt41`.
 
-Repository: https://github.com/pdobesh/projekt41 (public, created 2026-12-13, empty, default branch `main`).
+Repository: https://github.com/pdobesh/projekt41 (public, created 2026-12-13 14:35 UTC, default branch `main`).
 
 | Field | Value |
 |---|---|
 | Owner / owner ID | `pdobesh` / `354404008` |
-| Repository / repository ID | `projekt41` / `1495085168` |
-| Expected OIDC `sub` prefix (new format, repo created after 2026-07-15) | `repo:pdobesh@354404008/projekt41@1495085168:` |
+| Repository / repository ID | `projekt41` / `1495127247` |
+| Expected OIDC `sub` prefix (new format, repo created after 2026-07-15) | `repo:pdobesh@354404008/projekt41@1495127247:` |
 
 The expected prefix is read from the GitHub API. Confirm it with the Phase 1 probe before writing the trust policies.
+
+The repository was deleted and created again on 2026-12-13, so its ID changed. A merge commit made by GitHub had put the owner's account email into the public history. Since then the account keeps its email private and the ruleset allows only rebase merges, which keep each commit's own (noreply) author. This is also why the new-format `sub` matters: the old repository's name is reused, but its ID is not, so a trust policy built for the old ID would reject the new repository.
 
 ---
 
@@ -73,7 +75,8 @@ The AI never does these. Tick them off before Phase 2.
 - [x] Create the **public** repository (private repos on the free plan do not get environment protection rules). Done 2026-12-13.
 - [x] Install Git for Windows. Done 2026-12-13 (per-user install, `%LOCALAPPDATA%\Programs\Git`). This repository commits with the GitHub noreply address set in the local git config.
 - [ ] Add the `workflow` scope to the `gh` token: `gh auth refresh -h github.com -s workflow`. Without it, pushing files under `.github/workflows/` over HTTPS is rejected.
-- [x] Ruleset `main-protection` on the default branch (2026-12-13): pull request required with 0 approvals (a solo owner cannot approve their own pull request), no force push, no deletion, no bypass. Direct pushes to `main` are rejected.
+- [x] GitHub account keeps its email private and blocks command-line pushes that expose it (2026-12-13).
+- [x] Ruleset `main-protection` on the default branch (2026-12-13): pull request required with 0 approvals (a solo owner cannot approve their own pull request), merge method rebase only, no force push, no deletion, no bypass. Direct pushes to `main` are rejected.
 - [ ] Add the required status check `terraform / plan` to the ruleset after its first green run in Phase 4. Requiring a check that does not exist yet would block every merge.
 - [x] Environments (2026-12-13): `prod` with required reviewer `pdobesh`, self-review allowed, wait timer 0; `cleanup` with no reviewers (the reaper runs unattended). Both accept deployments only from branch `main`, so no other branch can get a token for `gha-apply` or `gha-cleanup`.
 - [x] Fork pull requests from all external contributors need approval before workflows run (2026-12-13).

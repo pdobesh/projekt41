@@ -25,6 +25,7 @@ This repository is **public**. Every commit on every branch is published and sta
 ## Conventions
 
 - `main` is protected by the ruleset `main-protection`. Work on a branch and merge through a pull request; direct pushes to `main` are rejected.
+- Merge pull requests with the rebase method only (`gh pr merge --rebase`); the ruleset allows nothing else. GitHub authors merge and squash commits itself, and that once put the owner's account email into public history. After every merge, check the new commits' author emails.
 - The environments `prod` and `cleanup` accept deployments only from `main`.
 - Repository files are written in English.
 - AWS access in CI is OIDC only. No AWS secrets in GitHub Secrets; role ARNs and the bucket name are repository variables.
