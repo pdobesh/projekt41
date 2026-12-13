@@ -10,12 +10,14 @@ The full plan, phases, decisions and acceptance checks are in [PLAN.md](PLAN.md)
 |---|---|
 | 0. Prerequisites | GitHub side done; AWS account pending |
 | 1. Repository skeleton and OIDC claims probe | done: all four `sub` values confirmed |
-| 2 to 7 | not started |
+| 2. Bootstrap (state bucket, OIDC roles, budget) | code and tests written; waiting for the AWS account and the owner's apply |
+| 3 to 7 | not started |
 
 ## Layout
 
 | Path | Purpose |
 |---|---|
+| `bootstrap/` | Applied once by the owner: state bucket, OIDC provider, the three pipeline roles, budget alerts. See its README |
 | `.github/workflows/oidc-claims.yml` | Temporary probe that prints the decoded OIDC token claims (never the token) |
 | `docs/learning-log.md` | What went wrong or surprised, and what changed because of it |
 | `docs/adr/` | Architecture decision records |
