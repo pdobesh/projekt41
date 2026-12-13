@@ -50,7 +50,7 @@ Guardrails on `gha-apply`, as explicit Deny statements:
 - no in-place change of an instance or volume (type, size, metadata options, stop): the node is always replaced;
 - no inbound security group rules;
 - no snapshots, images or exports of disks, and no sharing of them;
-- no NAT gateway, Elastic IP, VPC endpoint, VPN, peering, Transit Gateway, reservations, dedicated hosts or Spot;
+- no NAT gateway, Elastic IP, VPC endpoint, VPN, peering, Transit Gateway, route server, reservations, dedicated hosts, Spot requests or Spot fleets;
 - no account-wide EC2 changes (EBS default encryption, block public access, serial console);
 - no IAM users, access keys, policies or identity providers; no account, billing or budget changes;
 - no change at all to the `gha-*` roles.
@@ -63,6 +63,8 @@ The comments in `iam_policies.tf` explain every broad statement.
 
 Found by the `public-repo-security` review and accepted for a solo-owner lab:
 
+- **The guardrails are a deny list.** `gha-apply` has `ec2:*` in one Region, and the Deny statements name the risky actions known today. An EC2 action they do not name is allowed, for example a new billed resource type. An allow-list of exact EC2 actions would be stricter; it is left for after Phase 3, when the actions Terraform really calls are known (CloudTrail).
+- **Pull requests can read the state and `user_data`.** `gha-plan` is trusted for every pull request from a branch of this repository: it reads the `infra/` state and `ec2:Describe*`, which includes `user_data`. Rule: no secret ever goes into the state or into `user_data`. The k3s token is generated on the node; the kubeconfig is fetched over SSM and never stored.
 - **Number of instances.** IAM cannot limit how many instances `gha-apply` starts. The limits are the EC2 vCPU quota, the 5/10/25 USD alerts and, while the account stays on the AWS free plan, the credit: the free plan does not charge beyond it.
 - **Branch of `gha-apply` and `gha-cleanup`.** An environment job's `sub` has no branch, and AWS checks only `aud` and `sub` from the GitHub token. That only `main` reaches `prod` and `cleanup` is enforced by the GitHub environments' deployment-branch policies. A later option: customise the repository's OIDC `sub` template to include the ref, then confirm the new values with the Phase 1 probe.
 - **The lock file.** `gha-plan` can create and delete `<key>.tflock`, as the brief requires (state read and lock), so a same-repository pull request could hold or break the lock. Fork pull requests get no OIDC token.
