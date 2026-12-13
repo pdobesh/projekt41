@@ -1,0 +1,89 @@
+name: oidc-claims
+
+# Probe for Phase 1 of PLAN.md. It prints the decoded claims of the GitHub OIDC token
+# (sub, aud, repository IDs, ...) so the AWS trust policies can be built from real values.
+# It never prints the token: the token is masked as soon as it exists and only its
+# payload is decoded. No third-party actions: curl requests the token, jq decodes it.
+#
+# id-token: write is granted although no AWS role is assumed. Requesting a token is the
+# whole purpose of this workflow. Fork pull requests get no OIDC token, so they cannot use it.
+#
+# Runs:
+#   - on a pull request that changes this file: shows the "pull_request" sub
+#   - manually on main: shows "ref:refs/heads/main", "environment:prod" (waits for the
+#     owner's approval) and "environment:cleanup"
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/oidc-claims.yml
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  claims:
+    name: claims (no environment)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    steps:
+      - name: Print OIDC token claims
+        shell: bash
+        run: |
+          set -euo pipefail
+          token=$(curl -sSf -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" | jq -r '.value')
+          echo "::add-mask::${token}"
+          payload=$(cut -d. -f2 <<<"${token}" | tr '_-' '/+')
+          unset token
+          case $(( ${#payload} % 4 )) in
+            2) payload="${payload}==" ;;
+            3) payload="${payload}=" ;;
+          esac
+          claims=$(base64 -d <<<"${payload}" | jq '{sub, aud, iss, repository, repository_id, repository_owner, repository_owner_id, ref, environment, event_name, job_workflow_ref}')
+          echo "${claims}"
+          {
+            echo "### OIDC token claims (no environment, ${GITHUB_EVENT_NAME})"
+            echo '```json'
+            echo "${claims}"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  claims-environment:
+    name: claims (environment ${{ matrix.environment }})
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: [prod, cleanup]
+    environment: ${{ matrix.environment }}
+    permissions:
+      id-token: write
+    steps:
+      - name: Print OIDC token claims
+        shell: bash
+        env:
+          ENVIRONMENT_NAME: ${{ matrix.environment }}
+        run: |
+          set -euo pipefail
+          token=$(curl -sSf -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" | jq -r '.value')
+          echo "::add-mask::${token}"
+          payload=$(cut -d. -f2 <<<"${token}" | tr '_-' '/+')
+          unset token
+          case $(( ${#payload} % 4 )) in
+            2) payload="${payload}==" ;;
+            3) payload="${payload}=" ;;
+          esac
+          claims=$(base64 -d <<<"${payload}" | jq '{sub, aud, iss, repository, repository_id, repository_owner, repository_owner_id, ref, environment, event_name, job_workflow_ref}')
+          echo "${claims}"
+          {
+            echo "### OIDC token claims (environment ${ENVIRONMENT_NAME})"
+            echo '```json'
+            echo "${claims}"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"

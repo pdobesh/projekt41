@@ -1,0 +1,37 @@
+# Learning log
+
+Newest entry first. Each entry: what happened, why, what changed.
+
+## 2026-12-13: OIDC `sub` claim uses numeric IDs for this repository
+
+**What happened.** GitHub changed the format of the OIDC `sub` claim. Repositories created, renamed or transferred after 15 July 2026 send the owner and repository with their numeric IDs, for example `repo:OWNER@OWNER-ID/REPO@REPO-ID:ref:refs/heads/main`. Older repositories keep `repo:OWNER/REPO:...` unless they opt in. This repository was created on 2026-12-13, so it gets the new format.
+
+**Why it matters.** An AWS trust policy matches the `sub` string. A policy written in the old name-only shape rejects every token from this repository with `Not authorized to perform sts:AssumeRoleWithWebIdentity`. The IDs also mean that a deleted and recreated repository with the same name gets a different `sub`, so a policy cannot be hijacked by someone who later takes over a freed repository name.
+
+**Expected values** (from the GitHub API):
+
+```
+repo:pdobesh@354404008/projekt41@1495127247:pull_request
+repo:pdobesh@354404008/projekt41@1495127247:ref:refs/heads/main
+repo:pdobesh@354404008/projekt41@1495127247:environment:prod
+repo:pdobesh@354404008/projekt41@1495127247:environment:cleanup
+```
+
+`aud` must be `sts.amazonaws.com`.
+
+**Observed values.** To be filled in from the `oidc-claims` workflow runs.
+
+**What changed.** The trust policies in `bootstrap/` are built from the observed values, not from documentation examples. The probe workflow stays available for debugging.
+
+## 2026-12-13: A GitHub merge commit exposed the account email
+
+**What happened.** The first pull request was merged on GitHub with the merge-commit method. GitHub authored that commit with the account's primary email, although every local commit used the noreply address.
+
+**Why.** GitHub creates merge and squash commits itself and uses the account email unless the account keeps its email private. The pre-push security review cannot see this commit, because it does not exist until after the merge.
+
+**What changed.**
+
+- The repository was deleted and created again, so the commit is gone. Its ID changed, so the expected OIDC `sub` changed too.
+- The account now keeps its email private and blocks command-line pushes that expose it.
+- The ruleset `main-protection` allows only rebase merges, which keep each commit's own author.
+- After every merge, the new commits' author emails are checked.
