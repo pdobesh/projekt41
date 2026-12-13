@@ -116,9 +116,21 @@ If `trivy` is installed (`Get-Command trivy`), run `trivy config --severity HIGH
 | Default workflow token | `gh api repos/<slug>/actions/permissions/workflow` | `default_workflow_permissions` = `read`, `can_approve_pull_request_reviews` = false | WARN |
 | Allowed actions | `gh api repos/<slug>/actions/permissions` | `allowed_actions` = `selected` or `local_only`; `sha_pinning_required` = true from Phase 7 | INFO |
 | Fork pull request approval | `gh api repos/<slug>/actions/permissions/fork-pr-contributor-approval` | field `approval_policy` = `all_external_contributors` (`first_time_contributors` and `first_time_contributors_new_to_github` are weaker) | WARN |
-| Branch protection | `gh api repos/<slug>/branches/main/protection` and `gh api repos/<slug>/rulesets` | pull request required on `main`, no force push, in either of the two | WARN |
-| Environments | `gh api repos/<slug>/environments` | `prod` with a required reviewer, `cleanup` present | WARN |
+| Branch protection | `gh api repos/<slug>/branches/main/protection` and `gh api repos/<slug>/rulesets` (then `rulesets/<id>` for details) | pull request required on `main`, no force push, no deletion, in either of the two | WARN |
+| Ruleset bypass | `bypass_actors` in the ruleset details | empty | WARN |
+| Merge methods | `allowed_merge_methods` of the ruleset's `pull_request` rule | `["rebase"]` only (merge and squash commits are authored by GitHub with the account email) | WARN |
+| Environments | `gh api repos/<slug>/environments`, then `environments/<name>/deployment-branch-policies` | `prod` with a required reviewer, `cleanup` present, both limited to branch `main` | WARN |
+| Collaborators | `gh api repos/<slug>/collaborators --jq length` | 1 (the owner) | INFO; decides the solo-owner rule below |
 | Open secret scanning alerts | `gh api repos/<slug>/secret-scanning/alerts?state=open` | none | BLOCK |
+
+Accepted solo-owner trade-offs. While the repository has exactly one collaborator, report these as INFO, not WARN, because PLAN.md chose them on purpose (a single owner cannot review their own pull request, and is the only possible approver):
+
+- the ruleset's `pull_request` rule requires 0 approvals;
+- `prod` has the owner as its only required reviewer, with `prevent_self_review` false;
+- `can_admins_bypass` is true on `prod` or `cleanup`;
+- `cleanup` has no required reviewer (the nightly reaper runs unattended).
+
+As soon as there is more than one collaborator, or the collaborators call fails, report each of them as WARN again.
 
 `branches/main/protection` answers HTTP 404 "Branch not protected" with exit code 1 when there is no classic protection. That is an expected answer, not a failure; the `rulesets` call decides whether `main` is protected. Some calls need scopes the token may lack. Report any other 403 or 404 as NOT CHECKED with the HTTP status.
 
