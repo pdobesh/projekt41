@@ -25,9 +25,14 @@ variable "github_owner_id" {
 }
 
 variable "github_repo" {
-  description = "Repository name."
+  description = "Repository name, exactly as GitHub shows it (it is part of the OIDC sub claim). The state bucket name is derived from it in S3-safe form."
   type        = string
   default     = "projekt41"
+
+  validation {
+    condition     = can(regex("[A-Za-z0-9]", var.github_repo))
+    error_message = "github_repo must contain at least one letter or digit."
+  }
 }
 
 variable "github_repo_id" {
@@ -70,6 +75,11 @@ variable "allowed_instance_types" {
   description = "Instance types gha-apply may launch. Anything else is denied."
   type        = list(string)
   default     = ["m7i-flex.large"]
+
+  validation {
+    condition     = length(var.allowed_instance_types) > 0 && alltrue([for t in var.allowed_instance_types : can(regex("^[a-z0-9-]+\\.[a-z0-9]+$", t))])
+    error_message = "List at least one instance type, each like m7i-flex.large."
+  }
 }
 
 variable "max_volume_size_gb" {
@@ -100,6 +110,12 @@ variable "budget_email" {
     condition     = can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", var.budget_email))
     error_message = "budget_email must be an email address."
   }
+
+  # The placeholder from terraform.tfvars.example would send every alert nowhere.
+  validation {
+    condition     = !can(regex("@example\\.(com|org|net)$", lower(var.budget_email)))
+    error_message = "budget_email is still the placeholder from terraform.tfvars.example. Set your own address."
+  }
 }
 
 variable "budget_alert_thresholds_usd" {
@@ -110,5 +126,10 @@ variable "budget_alert_thresholds_usd" {
   validation {
     condition     = length(var.budget_alert_thresholds_usd) >= 1 && length(var.budget_alert_thresholds_usd) <= 5
     error_message = "AWS Budgets allows 1 to 5 notifications per budget."
+  }
+
+  validation {
+    condition     = alltrue([for t in var.budget_alert_thresholds_usd : t > 0]) && length(distinct(var.budget_alert_thresholds_usd)) == length(var.budget_alert_thresholds_usd)
+    error_message = "Thresholds must be positive and distinct: AWS Budgets rejects two identical notifications."
   }
 }

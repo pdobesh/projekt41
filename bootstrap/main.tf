@@ -17,10 +17,14 @@ locals {
   # repo:<owner>@<owner-id>/<repo>@<repo-id>:<context>
   sub_prefix = "repo:${var.github_owner}@${var.github_owner_id}/${var.github_repo}@${var.github_repo_id}:"
 
-  state_bucket_name = "${var.github_repo}-tfstate-${random_id.state_bucket.hex}"
-  state_bucket_arn  = "arn:aws:s3:::${local.state_bucket_name}"
-  state_object_arn  = "${local.state_bucket_arn}/${var.state_key}"
-  lock_object_arn   = "${local.state_object_arn}.tflock"
+  # GitHub allows upper case, "_" and "." in repository names; S3 bucket names allow
+  # lower case, digits and "-" (dots break TLS for virtual-hosted URLs), at most 63
+  # characters. 46 + "-tfstate-" + 8 hex = 63.
+  state_bucket_prefix = trim(substr(replace(lower(var.github_repo), "/[^a-z0-9-]/", "-"), 0, 46), "-")
+  state_bucket_name   = "${local.state_bucket_prefix}-tfstate-${random_id.state_bucket.hex}"
+  state_bucket_arn    = "arn:aws:s3:::${local.state_bucket_name}"
+  state_object_arn    = "${local.state_bucket_arn}/${var.state_key}"
+  lock_object_arn     = "${local.state_object_arn}.tflock"
 
   # Read access covers every <prefix>-* role and profile; write access only the node's.
   infra_role_arn    = "arn:aws:iam::${local.account_id}:role/${var.infra_name_prefix}-*"

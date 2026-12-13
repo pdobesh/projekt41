@@ -31,7 +31,12 @@ terraform apply bootstrap.tfplan
 Then:
 
 1. Confirm the subscription email from AWS Budgets.
-2. Store the outputs as repository variables. `terraform output github_variable_commands` prints the `gh variable set` commands; run them in PowerShell.
+2. Store the outputs as repository variables. Print the commands, check them, then paste the printed lines into PowerShell (use `-raw`: without it Terraform prints a quoted string that PowerShell would only echo):
+
+   ```powershell
+   terraform output -raw github_variable_commands
+   gh variable list --repo pdobesh/projekt41   # afterwards: five variables
+   ```
 3. Copy `terraform.tfstate` somewhere safe outside the repository.
 
 ## What the roles can do
@@ -48,7 +53,7 @@ Guardrails on `gha-apply`, as explicit Deny statements:
 - only AMIs from `allowed_ami_owners` (default Canonical), so no paid Marketplace AMIs;
 - no standalone EBS volumes; the root volume only encrypted, at most `max_volume_size_gb` (default 30), no io1/io2, no IOPS or throughput above the gp3 baseline;
 - no in-place change of an instance or volume (type, size, metadata options, stop): the node is always replaced;
-- no inbound security group rules;
+- no inbound security group rules, and no in-place edit of any rule (`ModifySecurityGroupRules`), so egress rules are written inline in `aws_security_group`;
 - no snapshots, images or exports of disks, and no sharing of them;
 - no NAT gateway, Elastic IP, VPC endpoint, VPN, peering, Transit Gateway, route server, reservations, dedicated hosts, Spot requests or Spot fleets;
 - no account-wide EC2 changes (EBS default encryption, block public access, serial console);
