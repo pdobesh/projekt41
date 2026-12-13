@@ -22,7 +22,7 @@ The repository was deleted and created again on 2026-12-13, so its ID changed. A
 ## 0. Target picture
 
 ```
-GitHub (public repo)                              AWS account (free plan, eu-central-1)
+GitHub (public repo)                              AWS account (free plan, eu-north-1)
 ┌──────────────────────────────┐                  ┌────────────────────────────────────┐
 │ PR  ──► terraform.yml        │   OIDC token     │ IAM OIDC provider                  │
 │         fmt/validate/test    │ ───────────────► │   role gha-plan     (read + lock)  │
@@ -46,7 +46,7 @@ Nothing listens on the internet. The only way in is AWS Systems Manager (SSM) Se
 
 | Topic | Decision | Why |
 |---|---|---|
-| Region | `eu-central-1` (Frankfurt). Every IAM policy carries `aws:RequestedRegion` = eu-central-1 (IAM, S3 bucket policy, Budgets, STS are global and excluded from the condition). | Closest region; one region keeps the blast radius and the policies small. |
+| Region | `eu-north-1` (Stockholm). Every EC2 permission carries `aws:RequestedRegion` = eu-north-1 (IAM, S3 bucket policy, Budgets, STS are global and excluded from the condition). | The owner's account and CLI profiles already use it, `m7i-flex.large` is offered there and slightly cheaper than in Frankfurt; one region keeps the blast radius and the policies small. Changed from eu-central-1 on 2026-12-13, before the first bootstrap apply. |
 | Terraform | Pin one exact 1.x version in `.terraform-version` and in `setup-terraform`. `required_version = ">= 1.11"` (first GA of `use_lockfile`). | A saved plan can only be applied by the same Terraform version. |
 | AWS provider | `~> 6.0`, lock file `.terraform.lock.hcl` committed. | Reproducible CI. |
 | State | One bucket, key `envs/lab/terraform.tfstate`, `use_lockfile = true`, no DynamoDB. `bootstrap/` keeps **local** state, gitignored, backed up by the owner. | DynamoDB locking is deprecated. Bootstrap state in the bucket it creates is a chicken-and-egg problem not worth solving for one owner. |
@@ -66,9 +66,9 @@ The AI never does these. Tick them off before Phase 2.
 
 ### AWS
 - [ ] New AWS account on the **free plan** (accounts since 15 Jul 2025: 100 USD credit at sign-up, up to 200 USD, expires after 6 months or when credits are gone, then the account closes unless upgraded). This lab must finish inside that window.
-- [ ] Root user: MFA on, no access keys. Daily work with an IAM Identity Center user (or an IAM user with MFA) via `aws configure sso` / named profile `lab-admin`.
-- [ ] Check `m7i-flex.large` is launchable on this account: `aws ec2 describe-instance-types --filters Name=free-tier-eligible,Values=true --region eu-central-1`. It is on the free-tier list for new accounts.
-- [ ] Service Quotas: "Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances" ≥ 2 vCPU in eu-central-1. Request an increase early if lower.
+- [ ] Root user: MFA on, no access keys. Two named CLI profiles: `tf-admin` (the owner's write access, used for the bootstrap apply) and `claude-ro` (read-only, the only profile Claude uses to inspect the account). Keep `tf-admin` protected by MFA; its keys live only in `~/.aws/credentials`, never in the repository.
+- [ ] Check `m7i-flex.large` is launchable on this account: `aws ec2 describe-instance-types --filters Name=free-tier-eligible,Values=true --region eu-north-1`. It is on the free-tier list for new accounts.
+- [ ] Service Quotas: "Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances" ≥ 2 vCPU in eu-north-1. Request an increase early if lower.
 - [ ] Email address for budget alerts (will need confirmation).
 
 ### GitHub
@@ -137,7 +137,7 @@ Each phase ends with a checkpoint that must pass before the next one starts.
 ### Phase 0 — Prerequisites (owner, ~1 evening)
 Everything in section 2. Record the account ID, region, and the GitHub `owner/repo` in `bootstrap/terraform.tfvars` (gitignored) and in `bootstrap/variables.tf` defaults where not sensitive.
 
-**Checkpoint:** `aws sts get-caller-identity --profile lab-admin` works; the repo exists with both environments.
+**Checkpoint:** `aws sts get-caller-identity --profile tf-admin` and `--profile claude-ro` both work; the repo exists with both environments.
 
 ### Phase 1 — Repository skeleton (done 2026-12-13)
 - `.gitignore`, `.terraform-version`, `README.md` (one paragraph + link to this plan), `docs/learning-log.md`, ADR files 0001 and 0002 as drafts.
@@ -198,7 +198,7 @@ Files in `bootstrap/`:
   `aws_instance.this[0].root_block_device[0].volume_type == "gp3"`.
 - Optional negative test: `node_enabled = false` → `length(aws_instance.this) == 0`.
 
-**Checkpoint:** locally with `lab-admin`: `terraform fmt -check`, `validate`, `test` (≥ 3 assertions pass), `trivy config infra` (HIGH/CRITICAL clean or justified in `.trivyignore`), `terraform plan -var-file=lab.tfvars` shows VPC + networking + IAM, **zero instances**. Do **not** apply locally — the first apply goes through the pipeline so the role permissions get tested.
+**Checkpoint:** locally with `tf-admin` (or `claude-ro` with `-lock=false`, since a read-only role cannot write the lock file): `terraform fmt -check`, `validate`, `test` (≥ 3 assertions pass), `trivy config infra` (HIGH/CRITICAL clean or justified in `.trivyignore`), `terraform plan -var-file=lab.tfvars` shows VPC + networking + IAM, **zero instances**. Do **not** apply locally — the first apply goes through the pipeline so the role permissions get tested.
 
 ### Phase 4 — PR pipeline and first apply
 `terraform.yml`:
@@ -247,9 +247,9 @@ Steps:
 
 | Role | Trust: `aud` = `sts.amazonaws.com` and `sub` like… | Permissions |
 |---|---|---|
-| `gha-plan` | `repo:OWNER@ID/REPO@ID:pull_request`, `repo:OWNER@ID/REPO@ID:ref:refs/heads/main` | `ec2:Describe*` with condition `aws:RequestedRegion = eu-central-1`; `iam:GetRole`, `iam:GetRolePolicy`, `iam:ListRolePolicies`, `iam:ListAttachedRolePolicies`, `iam:ListInstanceProfilesForRole`, `iam:ListRoleTags`, `iam:GetInstanceProfile`, `iam:ListInstanceProfileTags` on `role/lab-*` and `instance-profile/lab-*`; `ssm:GetParameter(s)` on `arn:aws:ssm:eu-central-1::parameter/aws/service/canonical/ubuntu/*`. State: `s3:ListBucket` on the bucket; `s3:GetObject` on `envs/lab/terraform.tfstate`; `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` on `envs/lab/terraform.tfstate.tflock`. |
-| `gha-apply` | `repo:OWNER@ID/REPO@ID:environment:prod` | Everything `gha-plan` has, plus: `ec2:*` with condition `aws:RequestedRegion = eu-central-1` (documented as the one broad statement; EC2 has no sane per-resource split for first-time creation); `iam:CreateRole`, `DeleteRole`, `TagRole`, `CreateInstanceProfile`, `DeleteInstanceProfile`, `AddRoleToInstanceProfile`, `RemoveRoleFromInstanceProfile` on exactly `arn:aws:iam::ACCOUNT:role/lab-node` and `instance-profile/lab-node`; `AttachRolePolicy`/`DetachRolePolicy` there only for `AmazonSSMManagedInstanceCore`; `iam:PassRole` on `role/lab-node` with `iam:PassedToService = ec2.amazonaws.com`; `s3:PutObject` on the state key. Explicit `Deny` guardrails for cost, instance and volume settings, inbound rules, disk copies, identities and the `gha-*` roles: see `bootstrap/README.md`. |
-| `gha-cleanup` | `repo:OWNER@ID/REPO@ID:environment:cleanup` | Everything `gha-plan` has (refresh needs to read every resource in state), plus `ec2:TerminateInstances` on instances in eu-central-1 with condition `aws:ResourceTag/Project = lab`, and `s3:PutObject` on the state key (the apply must record the removal). No `RunInstances`, no `iam:Create*`, no `Create*` of any kind. |
+| `gha-plan` | `repo:OWNER@ID/REPO@ID:pull_request`, `repo:OWNER@ID/REPO@ID:ref:refs/heads/main` | `ec2:Describe*` with condition `aws:RequestedRegion = eu-north-1`; `iam:GetRole`, `iam:GetRolePolicy`, `iam:ListRolePolicies`, `iam:ListAttachedRolePolicies`, `iam:ListInstanceProfilesForRole`, `iam:ListRoleTags`, `iam:GetInstanceProfile`, `iam:ListInstanceProfileTags` on `role/lab-*` and `instance-profile/lab-*`; `ssm:GetParameter(s)` on `arn:aws:ssm:eu-north-1::parameter/aws/service/canonical/ubuntu/*`. State: `s3:ListBucket` on the bucket; `s3:GetObject` on `envs/lab/terraform.tfstate`; `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` on `envs/lab/terraform.tfstate.tflock`. |
+| `gha-apply` | `repo:OWNER@ID/REPO@ID:environment:prod` | Everything `gha-plan` has, plus: `ec2:*` with condition `aws:RequestedRegion = eu-north-1` (documented as the one broad statement; EC2 has no sane per-resource split for first-time creation); `iam:CreateRole`, `DeleteRole`, `TagRole`, `CreateInstanceProfile`, `DeleteInstanceProfile`, `AddRoleToInstanceProfile`, `RemoveRoleFromInstanceProfile` on exactly `arn:aws:iam::ACCOUNT:role/lab-node` and `instance-profile/lab-node`; `AttachRolePolicy`/`DetachRolePolicy` there only for `AmazonSSMManagedInstanceCore`; `iam:PassRole` on `role/lab-node` with `iam:PassedToService = ec2.amazonaws.com`; `s3:PutObject` on the state key. Explicit `Deny` guardrails for cost, instance and volume settings, inbound rules, disk copies, identities and the `gha-*` roles: see `bootstrap/README.md`. |
+| `gha-cleanup` | `repo:OWNER@ID/REPO@ID:environment:cleanup` | Everything `gha-plan` has (refresh needs to read every resource in state), plus `ec2:TerminateInstances` on instances in eu-north-1 with condition `aws:ResourceTag/Project = lab`, and `s3:PutObject` on the state key (the apply must record the removal). No `RunInstances`, no `iam:Create*`, no `Create*` of any kind. |
 
 Notes
 - AWS IAM can only condition on `sub` and `aud` (plus a few standard OIDC keys) for this provider — not on `repository_id`. That is why the trust policy must be built from the real `sub` string, which for new repositories carries the numeric IDs. Pin the full prefix, never `repo:*`.
@@ -274,15 +274,15 @@ Common to all: `permissions` declared per job (default none), `id-token: write` 
 
 ## 7. Cost model and controls
 
-| Item | Price (eu-central-1, on-demand, approx.) | When billed |
+| Item | Price (eu-north-1, on-demand, approx.) | When billed |
 |---|---|---|
-| EC2 `m7i-flex.large` | ≈ 0.115 USD/h | only while the node is on |
-| gp3 root 30 GB | ≈ 0.10 USD/GB-month → ≈ 0.10 USD/day | only while the instance exists |
+| EC2 `m7i-flex.large` | ≈ 0.102 USD/h | only while the node is on |
+| gp3 root 30 GB | ≈ 0.08–0.10 USD/GB-month → ≈ 0.10 USD/day | only while the instance exists |
 | Public IPv4 | 0.005 USD/h | only while the node is on |
 | S3 state, SSM, IAM, OIDC, Budgets (1) | ≈ 0 | always |
 | VPC, subnet, IGW, SG | 0 | always |
 
-Two hours a day ≈ 0.25 USD/day ≈ 7–8 USD/month. A node forgotten for a month ≈ 90 USD — that is what the reaper and the 5/10/25 USD alerts exist for. Account is on the free plan: usage is paid from the credit, the budget tracks gross usage (`include_credit = false`), the whole lab has to be finished before the 6-month plan expiry.
+Two hours a day ≈ 0.22 USD/day ≈ 6–7 USD/month. A node forgotten for a month ≈ 80 USD — that is what the reaper and the 5/10/25 USD alerts exist for. Account is on the free plan: usage is paid from the credit, the budget tracks gross usage (`include_credit = false`), the whole lab has to be finished before the 6-month plan expiry.
 
 ---
 
@@ -347,4 +347,4 @@ Application workloads, Flux / GitOps, monitoring, ingress, persistent storage, m
 - Terraform S3 backend, `use_lockfile` permissions: https://developer.hashicorp.com/terraform/language/backend/s3
 - AWS Free Tier FAQ (credit-based plan, 6 months): https://aws.amazon.com/free/faqs/
 - EC2 free-tier-eligible instance types for accounts created on or after 2025-07-15 (includes `m7i-flex.large`): https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-free-tier-usage.html
-- `m7i-flex.large` on-demand price, eu-central-1 ≈ 0.115 USD/h: https://www.devzero.io/instances/aws/m7i-flex.large (verify in the AWS pricing calculator)
+- `m7i-flex.large` on-demand price, eu-north-1 ≈ 0.102 USD/h (third-party price lists, checked 2026-12-13): https://www.devzero.io/instances/aws/m7i-flex.large and https://aws-pricing.com/m7i-flex.large.html (verify in the AWS pricing calculator and with `describe-instance-type-offerings` on the account)

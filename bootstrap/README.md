@@ -11,8 +11,8 @@ Its own state stays local in `bootstrap/terraform.tfstate`. That file is gitigno
 
 ## Before the first apply
 
-- AWS account ready as in Phase 0 of `PLAN.md`: MFA on the root user, no root access keys, an admin login through IAM Identity Center or an IAM user with MFA.
-- The EC2 vCPU quota for on-demand standard instances in `eu-central-1` is at least 2.
+- AWS account ready as in Phase 0 of `PLAN.md`: MFA on the root user, no root access keys, the write profile `tf-admin` for this apply.
+- The EC2 vCPU quota for on-demand standard instances in `eu-north-1` is at least 2.
 - Terraform matching `.terraform-version`.
 
 ## Apply
@@ -20,7 +20,7 @@ Its own state stays local in `bootstrap/terraform.tfstate`. That file is gitigno
 ```powershell
 cd bootstrap
 Copy-Item terraform.tfvars.example terraform.tfvars   # then set budget_email
-$env:AWS_PROFILE = "lab-admin"                         # your own admin profile
+$env:AWS_PROFILE = "tf-admin"                          # the owner's write profile
 aws sts get-caller-identity                            # check the account before anything else
 terraform init
 terraform test
