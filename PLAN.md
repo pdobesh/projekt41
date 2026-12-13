@@ -65,10 +65,11 @@ Nothing listens on the internet. The only way in is AWS Systems Manager (SSM) Se
 The AI never does these. Tick them off before Phase 2.
 
 ### AWS
-- [ ] New AWS account on the **free plan** (accounts since 15 Jul 2025: 100 USD credit at sign-up, up to 200 USD, expires after 6 months or when credits are gone, then the account closes unless upgraded). This lab must finish inside that window.
-- [ ] Root user: MFA on, no access keys. Two named CLI profiles: `tf-admin` (the owner's write access, used for the bootstrap apply) and `claude-ro` (read-only, the only profile Claude uses to inspect the account). Keep `tf-admin` protected by MFA; its keys live only in `~/.aws/credentials`, never in the repository.
-- [ ] Check `m7i-flex.large` is launchable on this account: `aws ec2 describe-instance-types --filters Name=free-tier-eligible,Values=true --region eu-north-1`. It is on the free-tier list for new accounts.
-- [ ] Service Quotas: "Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances" ≥ 2 vCPU in eu-north-1. Request an increase early if lower.
+- [x] New AWS account on the **free plan** (accounts since 15 Jul 2025: 100 USD credit at sign-up, up to 200 USD, expires after 6 months or when credits are gone, then the account closes unless upgraded). This lab must finish inside that window. *Checked 2026-12-13: plan active, the window ends in May 2027.*
+- [ ] Root user: MFA on, no access keys. *Checked 2026-12-13: no root access keys, but no MFA device on the root user yet.*
+- [x] Two IAM users for the CLI: `tf-admin` (the owner's write access, used for the bootstrap apply) and `claude-ro` (AWS managed `ReadOnlyAccess`, the only identity Claude uses to inspect the account). Their access keys live only in `~/.aws/credentials`, never in the repository. Deactivate them when the lab is finished.
+- [x] Check `m7i-flex.large` is launchable on this account: `aws ec2 describe-instance-types --filters Name=free-tier-eligible,Values=true --region eu-north-1`. It is on the free-tier list for new accounts. *Checked 2026-12-13: free-tier eligible and offered in all three eu-north-1 Availability Zones.*
+- [x] Service Quotas: "Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances" ≥ 2 vCPU in eu-north-1. Request an increase early if lower. *Checked 2026-12-13: 16 vCPU.*
 - [ ] Email address for budget alerts (will need confirmation).
 
 ### GitHub
@@ -137,7 +138,7 @@ Each phase ends with a checkpoint that must pass before the next one starts.
 ### Phase 0 — Prerequisites (owner, ~1 evening)
 Everything in section 2. Record the account ID, region, and the GitHub `owner/repo` in `bootstrap/terraform.tfvars` (gitignored) and in `bootstrap/variables.tf` defaults where not sensitive.
 
-**Checkpoint:** `aws sts get-caller-identity --profile tf-admin` and `--profile claude-ro` both work; the repo exists with both environments.
+**Checkpoint:** `aws sts get-caller-identity` returns `user/tf-admin` with the owner's write profile and `user/claude-ro` with the read-only one; the repo exists with both environments.
 
 ### Phase 1 — Repository skeleton (done 2026-12-13)
 - `.gitignore`, `.terraform-version`, `README.md` (one paragraph + link to this plan), `docs/learning-log.md`, ADR files 0001 and 0002 as drafts.
@@ -198,7 +199,7 @@ Files in `bootstrap/`:
   `aws_instance.this[0].root_block_device[0].volume_type == "gp3"`.
 - Optional negative test: `node_enabled = false` → `length(aws_instance.this) == 0`.
 
-**Checkpoint:** locally with `tf-admin` (or `claude-ro` with `-lock=false`, since a read-only role cannot write the lock file): `terraform fmt -check`, `validate`, `test` (≥ 3 assertions pass), `trivy config infra` (HIGH/CRITICAL clean or justified in `.trivyignore`), `terraform plan -var-file=lab.tfvars` shows VPC + networking + IAM, **zero instances**. Do **not** apply locally — the first apply goes through the pipeline so the role permissions get tested.
+**Checkpoint:** locally with `tf-admin` (or `claude-ro` with `-lock=false`, since a read-only user cannot write the lock file): `terraform fmt -check`, `validate`, `test` (≥ 3 assertions pass), `trivy config infra` (HIGH/CRITICAL clean or justified in `.trivyignore`), `terraform plan -var-file=lab.tfvars` shows VPC + networking + IAM, **zero instances**. Do **not** apply locally — the first apply goes through the pipeline so the role permissions get tested.
 
 ### Phase 4 — PR pipeline and first apply
 `terraform.yml`:
