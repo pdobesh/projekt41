@@ -46,7 +46,7 @@ Nothing listens on the internet. The only way in is AWS Systems Manager (SSM) Se
 
 | Topic | Decision | Why |
 |---|---|---|
-| Region | `eu-north-1` (Stockholm). Every EC2 permission carries `aws:RequestedRegion` = eu-north-1 (IAM, S3 bucket policy, Budgets, STS are global and excluded from the condition). | The owner's account and CLI profiles already use it, `m7i-flex.large` is offered there and slightly cheaper than in Frankfurt; one region keeps the blast radius and the policies small. Changed from eu-central-1 on 2026-12-13, before the first bootstrap apply. |
+| Region | `eu-north-1` (Stockholm). Every EC2 and SSM permission is limited to eu-north-1, either by the condition `aws:RequestedRegion` or by the Region in the resource ARN (IAM, the S3 state bucket, Budgets and STS are not limited by Region). | The owner's account and CLI profiles already use it, `m7i-flex.large` is offered there and slightly cheaper than in Frankfurt; one region keeps the blast radius and the policies small. Changed from eu-central-1 on 2026-12-13, before the first bootstrap apply. |
 | Terraform | Pin one exact 1.x version in `.terraform-version` and in `setup-terraform`. `required_version = ">= 1.11"` (first GA of `use_lockfile`). | A saved plan can only be applied by the same Terraform version. |
 | AWS provider | `~> 6.0`, lock file `.terraform.lock.hcl` committed. | Reproducible CI. |
 | State | One bucket, key `envs/lab/terraform.tfstate`, `use_lockfile = true`, no DynamoDB. `bootstrap/` keeps **local** state, gitignored, backed up by the owner. | DynamoDB locking is deprecated. Bootstrap state in the bucket it creates is a chicken-and-egg problem not worth solving for one owner. |
