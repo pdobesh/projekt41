@@ -44,8 +44,9 @@ Then:
 
 Guardrails on `gha-apply`, as explicit Deny statements:
 
-- only the instance types in `allowed_instance_types` (default `m7i-flex.large`), only with IMDSv2 required and hop limit 1;
-- EBS volumes only encrypted, at most `max_volume_size_gb` (default 30), no io1/io2, no IOPS or throughput above the gp3 baseline;
+- only the instance types in `allowed_instance_types` (default `m7i-flex.large`), only with IMDSv2 required and hop limit 1, no dedicated tenancy;
+- only AMIs from `allowed_ami_owners` (default Canonical), so no paid Marketplace AMIs;
+- no standalone EBS volumes; the root volume only encrypted, at most `max_volume_size_gb` (default 30), no io1/io2, no IOPS or throughput above the gp3 baseline;
 - no in-place change of an instance or volume (type, size, metadata options, stop): the node is always replaced;
 - no inbound security group rules;
 - no snapshots, images or exports of disks, and no sharing of them;
@@ -57,6 +58,16 @@ Guardrails on `gha-apply`, as explicit Deny statements:
 IAM write access covers one role and one instance profile, both named `lab-node` (output `node_role_name`). IAM cannot restrict the trust policy of a role being created, so the pipeline may not create any other role; `lab-node` is in the `infra/` state, where the weekly drift check would show a changed trust policy. The role can get only `AmazonSSMManagedInstanceCore` and can be passed only to EC2.
 
 The comments in `iam_policies.tf` explain every broad statement.
+
+## Accepted risks
+
+Found by the `public-repo-security` review and accepted for a solo-owner lab:
+
+- **Number of instances.** IAM cannot limit how many instances `gha-apply` starts. The limits are the EC2 vCPU quota, the 5/10/25 USD alerts and, while the account stays on the AWS free plan, the credit: the free plan does not charge beyond it.
+- **Branch of `gha-apply` and `gha-cleanup`.** An environment job's `sub` has no branch, and AWS checks only `aud` and `sub` from the GitHub token. That only `main` reaches `prod` and `cleanup` is enforced by the GitHub environments' deployment-branch policies. A later option: customise the repository's OIDC `sub` template to include the ref, then confirm the new values with the Phase 1 probe.
+- **The lock file.** `gha-plan` can create and delete `<key>.tflock`, as the brief requires (state read and lock), so a same-repository pull request could hold or break the lock. Fork pull requests get no OIDC token.
+- **The state object.** `gha-apply` and `gha-cleanup` can overwrite the state; both are limited to `main` through their environments. The bucket keeps old versions for 90 days.
+- **Re-creating `lab-node`.** `gha-apply` can delete and re-create `lab-node` with any trust policy. The role can only ever hold `AmazonSSMManagedInstanceCore`, and the drift check shows the change.
 
 ## Tear down
 

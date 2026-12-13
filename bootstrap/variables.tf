@@ -78,6 +78,17 @@ variable "max_volume_size_gb" {
   default     = 30
 }
 
+variable "allowed_ami_owners" {
+  description = "AMI owners gha-apply may launch from. 099720109477 is Canonical, the public owner ID of the Ubuntu AMIs in the SSM parameters /aws/service/canonical/ubuntu/*."
+  type        = list(string)
+  default     = ["099720109477"]
+
+  validation {
+    condition     = length(var.allowed_ami_owners) > 0 && alltrue([for o in var.allowed_ami_owners : can(regex("^[0-9]{12}$", o))])
+    error_message = "List at least one owner, each as a 12-digit owner ID."
+  }
+}
+
 # Cost alerts.
 
 variable "budget_email" {

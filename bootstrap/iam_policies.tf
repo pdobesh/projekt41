@@ -147,6 +147,7 @@ locals {
         "ec2:PurchaseScheduledInstances",
         "ec2:PurchaseCapacityBlock",
         "ec2:CreateCapacityReservation",
+        "ec2:CreateCapacityReservationFleet",
         "ec2:AllocateHosts",
         "ec2:RequestSpotFleet",
         "ec2:RequestSpotInstances",
@@ -173,6 +174,22 @@ locals {
       Condition = { StringNotEquals = { "ec2:InstanceType" = var.allowed_instance_types } }
     },
     {
+      # Dedicated instances and hosts add hourly fees.
+      Sid       = "DenyDedicatedTenancy"
+      Effect    = "Deny"
+      Action    = "ec2:RunInstances"
+      Resource  = "arn:aws:ec2:*:*:instance/*"
+      Condition = { StringEquals = { "ec2:Tenancy" = ["dedicated", "host"] } }
+    },
+    {
+      # Only Canonical's own Ubuntu AMIs; Marketplace AMIs can bill per hour.
+      Sid       = "DenyAmisFromOtherOwners"
+      Effect    = "Deny"
+      Action    = "ec2:RunInstances"
+      Resource  = "arn:aws:ec2:*::image/*"
+      Condition = { StringNotEquals = { "ec2:Owner" = var.allowed_ami_owners } }
+    },
+    {
       # AWS example policy "Require the use of IMDSv2".
       Sid       = "DenyInstancesWithoutImdsV2"
       Effect    = "Deny"
@@ -193,6 +210,13 @@ locals {
       Action    = ["ec2:RunInstances", "ec2:CreateVolume"]
       Resource  = "arn:aws:ec2:*:*:volume/*"
       Condition = { NumericGreaterThan = { "ec2:VolumeSize" = tostring(var.max_volume_size_gb) } }
+    },
+    {
+      # The only disk is the node's root volume, created by RunInstances.
+      Sid      = "DenyStandaloneVolumes"
+      Effect   = "Deny"
+      Action   = ["ec2:CreateVolume", "ec2:AttachVolume"]
+      Resource = "*"
     },
     {
       Sid       = "DenyUnencryptedVolumes"
