@@ -8,7 +8,8 @@
 #     Limited to var.region.
 #   - "ec2:*" on "*" for gha-apply: EC2 has no workable per-resource split for creating a
 #     VPC, subnet, route table, security group and instance from nothing. Limited to
-#     var.region and narrowed by the Deny statements in "guardrails".
+#     var.region and narrowed by the Deny statements in "guardrails". Those are a list of
+#     known risky actions, not an allow-list: an EC2 action they do not name is allowed.
 #   - "s3:ListBucket" on the state bucket without a prefix condition: the backend lists
 #     the bucket during init; the bucket holds only this state.
 
@@ -67,7 +68,9 @@ locals {
         "iam:ListRolePolicies",
         "iam:ListAttachedRolePolicies",
         "iam:ListInstanceProfilesForRole",
+        "iam:ListRoleTags",
         "iam:GetInstanceProfile",
+        "iam:ListInstanceProfileTags",
       ]
       Resource = [local.infra_role_arn, local.infra_profile_arn]
     },
@@ -163,6 +166,8 @@ locals {
         "ec2:CreateTrafficMirrorSession",
         "ec2:CreateIpam",
         "ec2:CreateVerifiedAccessInstance",
+        "ec2:CreateRouteServer",
+        "ec2:CreateRouteServerEndpoint",
       ]
       Resource = "*"
     },
@@ -259,6 +264,7 @@ locals {
       Action = [
         "ec2:ModifyInstanceAttribute",
         "ec2:ModifyInstanceMetadataOptions",
+        "ec2:ModifyInstancePlacement",
         "ec2:ModifyVolume",
         "ec2:StopInstances",
       ]
