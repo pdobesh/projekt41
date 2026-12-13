@@ -91,14 +91,19 @@ locals {
       Condition = local.in_region
     },
     {
-      Sid    = "IamManageInfraRolesAndProfiles"
+      # IAM has no condition key for the trust policy of a role being created, so the
+      # pipeline could write any trust policy into a role it may create. It may therefore
+      # create exactly one role and one instance profile, by name. Both are in the infra/
+      # state, so the weekly drift check shows a changed trust policy, and no other
+      # <prefix>-* role can exist unnoticed. UpdateAssumeRolePolicy is not allowed: a
+      # changed trust policy means replacing the role.
+      Sid    = "IamManageNodeRoleAndProfile"
       Effect = "Allow"
       Action = [
         "iam:CreateRole",
         "iam:DeleteRole",
         "iam:UpdateRole",
         "iam:UpdateRoleDescription",
-        "iam:UpdateAssumeRolePolicy",
         "iam:TagRole",
         "iam:UntagRole",
         "iam:CreateInstanceProfile",
@@ -108,22 +113,22 @@ locals {
         "iam:AddRoleToInstanceProfile",
         "iam:RemoveRoleFromInstanceProfile",
       ]
-      Resource = [local.infra_role_arn, local.infra_profile_arn]
+      Resource = [local.node_role_arn, local.node_profile_arn]
     },
     {
-      # The node role gets AmazonSSMManagedInstanceCore and nothing else, so a lab-* role
-      # can never be given more power than the SSM agent needs.
+      # The node role gets AmazonSSMManagedInstanceCore and nothing else, so it can never
+      # be given more power than the SSM agent needs.
       Sid       = "IamAttachOnlySsmCore"
       Effect    = "Allow"
       Action    = ["iam:AttachRolePolicy", "iam:DetachRolePolicy"]
-      Resource  = local.infra_role_arn
+      Resource  = local.node_role_arn
       Condition = { ArnEquals = { "iam:PolicyARN" = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore" } }
     },
     {
-      Sid       = "PassInfraRolesToEc2Only"
+      Sid       = "PassNodeRoleToEc2Only"
       Effect    = "Allow"
       Action    = "iam:PassRole"
-      Resource  = local.infra_role_arn
+      Resource  = local.node_role_arn
       Condition = { StringEquals = { "iam:PassedToService" = "ec2.amazonaws.com" } }
     },
   ]
@@ -132,8 +137,9 @@ locals {
 
   guardrail_statements = [
     {
-      # Long-term or always-on costs. The design has no NAT gateway and no Elastic IP.
-      Sid    = "DenyCostCommitments"
+      # Commitments and always-on network costs. The design has none of these: no NAT
+      # gateway, no Elastic IP, no endpoints, no VPN, no peering.
+      Sid    = "DenyCostlyResources"
       Effect = "Deny"
       Action = [
         "ec2:PurchaseReservedInstancesOffering",
@@ -142,11 +148,20 @@ locals {
         "ec2:PurchaseCapacityBlock",
         "ec2:CreateCapacityReservation",
         "ec2:AllocateHosts",
-        "ec2:CreateNatGateway",
-        "ec2:AllocateAddress",
         "ec2:RequestSpotFleet",
         "ec2:RequestSpotInstances",
         "ec2:CreateFleet",
+        "ec2:CreateNatGateway",
+        "ec2:AllocateAddress",
+        "ec2:CreateVpcEndpoint",
+        "ec2:CreateTransitGateway",
+        "ec2:CreateVpnGateway",
+        "ec2:CreateVpnConnection",
+        "ec2:CreateClientVpnEndpoint",
+        "ec2:CreateVpcPeeringConnection",
+        "ec2:CreateTrafficMirrorSession",
+        "ec2:CreateIpam",
+        "ec2:CreateVerifiedAccessInstance",
       ]
       Resource = "*"
     },
@@ -158,11 +173,111 @@ locals {
       Condition = { StringNotEquals = { "ec2:InstanceType" = var.allowed_instance_types } }
     },
     {
+      # AWS example policy "Require the use of IMDSv2".
+      Sid       = "DenyInstancesWithoutImdsV2"
+      Effect    = "Deny"
+      Action    = "ec2:RunInstances"
+      Resource  = "arn:aws:ec2:*:*:instance/*"
+      Condition = { StringNotEquals = { "ec2:MetadataHttpTokens" = "required" } }
+    },
+    {
+      Sid       = "DenyImdsHopLimitAboveOne"
+      Effect    = "Deny"
+      Action    = "ec2:RunInstances"
+      Resource  = "arn:aws:ec2:*:*:instance/*"
+      Condition = { NumericGreaterThan = { "ec2:MetadataHttpPutResponseHopLimit" = "1" } }
+    },
+    {
       Sid       = "DenyLargeVolumes"
       Effect    = "Deny"
       Action    = ["ec2:RunInstances", "ec2:CreateVolume"]
       Resource  = "arn:aws:ec2:*:*:volume/*"
       Condition = { NumericGreaterThan = { "ec2:VolumeSize" = tostring(var.max_volume_size_gb) } }
+    },
+    {
+      Sid       = "DenyUnencryptedVolumes"
+      Effect    = "Deny"
+      Action    = ["ec2:RunInstances", "ec2:CreateVolume"]
+      Resource  = "arn:aws:ec2:*:*:volume/*"
+      Condition = { Bool = { "ec2:Encrypted" = "false" } }
+    },
+    {
+      # Provisioned IOPS and gp3 performance above the free baseline are billed extra.
+      Sid       = "DenyProvisionedIopsVolumeTypes"
+      Effect    = "Deny"
+      Action    = ["ec2:RunInstances", "ec2:CreateVolume"]
+      Resource  = "arn:aws:ec2:*:*:volume/*"
+      Condition = { StringEquals = { "ec2:VolumeType" = ["io1", "io2"] } }
+    },
+    {
+      Sid       = "DenyIopsAboveGp3Baseline"
+      Effect    = "Deny"
+      Action    = ["ec2:RunInstances", "ec2:CreateVolume"]
+      Resource  = "arn:aws:ec2:*:*:volume/*"
+      Condition = { NumericGreaterThan = { "ec2:VolumeIops" = "3000" } }
+    },
+    {
+      Sid       = "DenyThroughputAboveGp3Baseline"
+      Effect    = "Deny"
+      Action    = ["ec2:RunInstances", "ec2:CreateVolume"]
+      Resource  = "arn:aws:ec2:*:*:volume/*"
+      Condition = { NumericGreaterThan = { "ec2:VolumeThroughput" = "125" } }
+    },
+    {
+      # The node is replaced, never changed in place: node_enabled defaults to false, so
+      # every apply from main and every reaper run removes it. Denying in-place changes
+      # closes the ways around the RunInstances checks above (another instance type, a
+      # bigger or faster volume, weaker metadata options). The EC2 reference does not say
+      # whether the condition keys of these actions carry the new or the current value,
+      # so they are denied outright instead of by condition.
+      Sid    = "DenyInPlaceInstanceChanges"
+      Effect = "Deny"
+      Action = [
+        "ec2:ModifyInstanceAttribute",
+        "ec2:ModifyInstanceMetadataOptions",
+        "ec2:ModifyVolume",
+        "ec2:StopInstances",
+      ]
+      Resource = "*"
+    },
+    {
+      # The design has no inbound rules at all. ModifySecurityGroupRules could turn the
+      # default security group's self-reference into an open rule.
+      Sid      = "DenyInboundRules"
+      Effect   = "Deny"
+      Action   = ["ec2:AuthorizeSecurityGroupIngress", "ec2:ModifySecurityGroupRules"]
+      Resource = "*"
+    },
+    {
+      # Images and snapshots could copy the node's disk or share it with another account.
+      Sid    = "DenyDiskCopiesAndSharing"
+      Effect = "Deny"
+      Action = [
+        "ec2:CreateSnapshot",
+        "ec2:CreateSnapshots",
+        "ec2:CopySnapshot",
+        "ec2:ModifySnapshotAttribute",
+        "ec2:CreateImage",
+        "ec2:CopyImage",
+        "ec2:ModifyImageAttribute",
+        "ec2:ExportImage",
+        "ec2:CreateInstanceExportTask",
+        "ec2:CreateStoreImageTask",
+      ]
+      Resource = "*"
+    },
+    {
+      Sid    = "DenyAccountWideEc2Changes"
+      Effect = "Deny"
+      Action = [
+        "ec2:DisableEbsEncryptionByDefault",
+        "ec2:ModifyEbsDefaultKmsKeyId",
+        "ec2:ResetEbsDefaultKmsKeyId",
+        "ec2:DisableSnapshotBlockPublicAccess",
+        "ec2:DisableImageBlockPublicAccess",
+        "ec2:EnableSerialConsoleAccess",
+      ]
+      Resource = "*"
     },
     {
       # No users, keys, policies or identity providers; no account or billing changes.
@@ -238,6 +353,10 @@ locals {
   ]
 
   # --- role/policy-name => statements ---------------------------------------------------
+  # gha-cleanup writes the state because the reaper runs terraform apply with
+  # node_enabled = false, and the apply records the removed instance.
+  # IAM limit: all inline policies of one role together at most 10,240 characters
+  # (tests/ checks it).
 
   role_policy_statements = {
     "gha-plan/state"        = local.state_lock_statements

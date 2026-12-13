@@ -8,6 +8,11 @@ output "role_arns" {
   value       = { for name, role in aws_iam_role.github : name => role.arn }
 }
 
+output "node_role_name" {
+  description = "The only name gha-apply may give the node's IAM role and instance profile. infra/modules/k3s-node must use it."
+  value       = local.node_role_name
+}
+
 output "github_variable_commands" {
   description = "Commands that store the outputs as GitHub repository variables (not secrets: none of them is a credential)."
   value = [
