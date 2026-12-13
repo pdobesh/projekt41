@@ -209,12 +209,16 @@ Files in `bootstrap/`:
 - Job `plan` (needs `check`): `permissions: id-token: write, contents: read, pull-requests: write`; `aws-actions/configure-aws-credentials` with `role-to-assume: ${{ vars.ROLE_PLAN_ARN }}`; `terraform init`; `terraform plan -var-file=lab.tfvars -out=tfplan -no-color -detailed-exitcode`; on PR post `terraform show -no-color tfplan` as a sticky comment (truncate to 60 000 chars, link to the run); write the same into `$GITHUB_STEP_SUMMARY`; on `main` upload `tfplan` as an artifact (retention 1 day).
 - Job `apply` (only on `main`, needs `plan`, `environment: prod`): assume `ROLE_APPLY_ARN`, `terraform init`, download `tfplan`, `terraform apply tfplan`. The environment gate pauses here until the owner approves.
 - Fork PRs get no `id-token`, so the plan job fails for forks. Acceptable for a solo repo; never switch to `pull_request_target`.
+- Public outputs. The repository is public: run logs, job summaries, the PR comment and the drift issue (Phase 6) are public, and any signed-in GitHub user can download the `tfplan` artifact. None of them may show the AWS account ID. AWS does not treat it as a secret, but targeted probing of an account starts with it, and this repository keeps it out of everything public, not only out of commits.
+  - Text the workflow posts itself (the PR comment, `$GITHUB_STEP_SUMMARY`, the drift issue) goes through one shared redaction step that replaces the account ID with `<account-id>`. `::add-mask::` does not help there: it masks the run log only, not text sent through the API.
+  - The run log: GitHub prints a repository variable unmasked wherever a step uses it (`with:` inputs, `env:` values, expanded `run:` scripts). With the role ARNs as variables, the account ID therefore appears in the first step that uses one, before any `::add-mask::` can run. **Open decision for the owner before Phase 4:** (a) keep the role ARNs as variables and accept the account ID in the header of the first step, which registers it with `::add-mask::` so that everything after it in the job is masked; or (b) store the account ID as a repository secret, which GitHub masks from the first line of every job, and build the role ARNs from it. The secret is not a credential, so access stays OIDC only, but (b) changes the CLAUDE.md rule that role ARNs are repository variables, the security agent's secrets check and the bootstrap output `github_variable_commands`.
+  - The `tfplan` artifact holds the whole plan in plain text and cannot be redacted. Upload it only on `main`, with retention 1 day; nothing secret ever goes into the plan, the state or `user_data`.
 
 Steps:
 1. Open the PR with Phase 3 code. Expect: checks green, plan comment appears, merge blocked until review.
 2. Merge. Expect: plan on `main` → apply waits for approval → approve → apply creates network + IAM, no instance.
 
-**Checkpoint:** acceptance check 1 passes (plan comment, approval wait, successful apply). Fix every `AccessDenied` by adding the exact action to the role in `bootstrap/` and re-applying bootstrap locally — that is how the policy becomes least-privilege by evidence, not by guessing.
+**Checkpoint:** acceptance check 1 passes (plan comment, approval wait, successful apply). The PR comment and the job summary show `<account-id>` instead of the account ID, and the run log shows it nowhere beyond what the decision above accepts. Fix every `AccessDenied` by adding the exact action to the role in `bootstrap/` and re-applying bootstrap locally — that is how the policy becomes least-privilege by evidence, not by guessing.
 
 ### Phase 5 — Session on/off and access
 `session.yml`: `workflow_dispatch` with input `action` (`start` | `stop`), `environment: prod`, `concurrency: terraform-lab`, assume `ROLE_APPLY_ARN`, `terraform apply -var-file=lab.tfvars -var="node_enabled=<true|false>" -auto-approve`, then print `terraform output instance_id` into the step summary.
@@ -231,7 +235,7 @@ Steps:
 ### Phase 6 — Reaper and drift
 `reaper.yml`: `schedule: cron '0 23 * * *'` (UTC, i.e. midnight/1 am Prague) + `workflow_dispatch`, `environment: cleanup`, `concurrency: terraform-lab`, assume `ROLE_CLEANUP_ARN`, `terraform apply -var-file=lab.tfvars -var=node_enabled=false -auto-approve`. When the node is already off this is a no-op. If anything else drifted, the apply fails loudly because the role cannot create — that is intended; fix through a PR.
 
-`drift.yml`: `schedule: cron '0 6 * * 1'` + `workflow_dispatch`, assume `ROLE_PLAN_ARN`, `terraform plan -refresh-only -detailed-exitcode -var-file=lab.tfvars`; on exit code 2, `permissions: issues: write` and `actions/github-script` opens an issue labelled `drift` with the plan output, unless an open `drift` issue already exists (then comment on it).
+`drift.yml`: `schedule: cron '0 6 * * 1'` + `workflow_dispatch`, assume `ROLE_PLAN_ARN`, `terraform plan -refresh-only -detailed-exitcode -var-file=lab.tfvars`; on exit code 2, `permissions: issues: write` and `actions/github-script` opens an issue labelled `drift` with the plan output, redacted as in Phase 4, unless an open `drift` issue already exists (then comment on it).
 
 **Checkpoint:** run the reaper manually while the node is on → node gone. Run drift manually → exit 0, no issue. Create drift by hand (add a tag in the console) → issue opened. Remove the manual change.
 
