@@ -2,9 +2,9 @@ name: drift
 
 # Phase 6 of PLAN.md. Every Monday at 06:00 UTC, and on demand, a refresh-only plan as
 # gha-plan compares the objects in AWS with the state. It changes nothing, neither in AWS
-# nor in the state. On drift (exit code 2) the report job opens an issue labelled drift
-# with the redacted plan, or comments on the open one. Undo the change in AWS, or bring the
-# code in line through a pull request; then close the issue.
+# nor in the state. If an object changed outside Terraform, the report job opens an issue
+# labelled drift with the redacted plan, or comments on the open one. Undo the change in
+# AWS, or bring the code in line through a pull request; then close the issue.
 #
 # Public outputs (PLAN.md, Phase 4, decision (b)). GitHub masks the secrets ACCOUNT_ID and
 # TF_STATE_BUCKET in the run log only. The issue, the comment and the job summary are
@@ -44,7 +44,7 @@ jobs:
       contents: read
       id-token: write
     outputs:
-      exitcode: ${{ steps.plan.outputs.exitcode }}
+      drift: ${{ steps.plan.outputs.drift }}
     defaults:
       run:
         working-directory: infra/envs/lab
@@ -82,16 +82,30 @@ jobs:
 
       # A refresh-only plan proposes no change to the code's objects; it only reports what
       # changed outside Terraform. The saved plan is never applied.
+      #
+      # The exit code is not the drift signal: Terraform exits with 2 for this lab even when
+      # no object changed (PLAN.md, section 10, issue 17). Drift is the list resource_drift in
+      # the plan's JSON form. jq prints only its length, because the JSON holds the account ID.
       - name: Plan (refresh only)
         id: plan
         run: |
           set +e
           terraform plan -refresh-only -var-file=lab.tfvars -out=tfplan -no-color -detailed-exitcode
           code=$?
-          set -e
-          echo "exitcode=${code}" >> "${GITHUB_OUTPUT}"
-          # 0 = no drift, 2 = drift, 1 = error.
+          # GitHub runs this step with bash -e only; pipefail makes a failed show fail the step.
+          set -eo pipefail
+          # 1 = error; 0 and 2 both mean the plan worked.
           if [ "${code}" -eq 1 ]; then exit 1; fi
+          drifted=$(terraform show -json tfplan | jq '[.resource_drift[]? | select(.change.actions != ["no-op"])] | length')
+          case "${drifted}" in
+            '' | *[!0-9]*) echo "Could not count the changed objects." >&2; exit 1 ;;
+          esac
+          echo "Exit code ${code}; objects changed outside Terraform: ${drifted}"
+          if [ "${drifted}" -gt 0 ]; then
+            echo "drift=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "drift=false" >> "${GITHUB_OUTPUT}"
+          fi
 
       # The shared redaction (PLAN.md, Phase 4). terraform show renders the saved plan's
       # "Objects have changed outside of Terraform" section. If either value is still in the
@@ -100,12 +114,12 @@ jobs:
         env:
           ACCOUNT_ID: ${{ secrets.ACCOUNT_ID }}
           TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
-          EXITCODE: ${{ steps.plan.outputs.exitcode }}
+          DRIFT: ${{ steps.plan.outputs.drift }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           : "${ACCOUNT_ID:?secret ACCOUNT_ID is not set}" "${TF_STATE_BUCKET:?secret TF_STATE_BUCKET is not set}"
-          if [ "${EXITCODE}" -eq 0 ]; then
+          if [ "${DRIFT}" != "true" ]; then
             printf '### Drift check for `infra/envs/lab`\n\nNo drift: the objects in AWS match the state.\n\nRun: %s\n' "${RUN_URL}" >> "${GITHUB_STEP_SUMMARY}"
             exit 0
           fi
@@ -140,7 +154,7 @@ jobs:
 
       # Public, like the issue it feeds: it holds only the redacted report.
       - name: Upload the redacted report
-        if: steps.plan.outputs.exitcode == '2'
+        if: steps.plan.outputs.drift == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: drift-report
@@ -153,7 +167,7 @@ jobs:
   report:
     name: report
     needs: plan
-    if: needs.plan.outputs.exitcode == '2'
+    if: needs.plan.outputs.drift == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

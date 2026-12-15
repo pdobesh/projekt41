@@ -342,11 +342,12 @@ Steps:
   - `gha-cleanup` has the read permissions of `gha-plan` and may terminate tagged instances.
   - The Phase 5 stop made no write call other than `TerminateInstances` (CloudTrail), so the reaper's apply should need nothing more. The checkpoint shows it.
 - The drift issue holds `terraform show` of the saved refresh-only plan. It goes through the shared redaction and is cut at 60,000 characters, like the PR comment. Checked locally with Terraform 1.17.1: after a change outside Terraform the refresh-only plan exits with 2, and `terraform show` lists the change under "Objects have changed outside of Terraform".
+- Drift is decided by the list `resource_drift` in `terraform show -json`, not by the exit code, which is 2 for this lab even without a change (section 10, issue 17). The exit code only tells an error (1) from a finished plan. An entry counts unless its action is `no-op`, which is a move without a change.
 - The `gh` CLI instead of `actions/github-script`. The CLI is preinstalled on the runner, and `terraform.yml` already posts its comment with it, so no action is added.
   - Only the report job may write issues. It has no AWS access and no checkout, and it gets the redacted report as an artifact (1 day).
   - It creates the label `drift` on first use. While a `drift` issue is open, later runs comment on it.
 - GitHub may start scheduled runs late, and it disables the schedule of a public repository after 60 days without activity.
-- The workflows' shell steps were tested locally as GitHub runs them (`bash -eo pipefail`), with fake `terraform`, `gh` and secrets: the redaction, the exit codes, the cut, the label and the choice between a new issue and a comment.
+- The workflows' shell steps were tested locally as GitHub runs a step without an explicit shell: `bash -e`, without `pipefail`. The tests used fake `terraform`, `gh` and secrets and the real `jq`. They cover the redaction, the drift decision (exit code 2 without drift included), the cut, the label and the choice between a new issue and a comment. Every step with a pipe sets `pipefail` itself.
 
 **Checkpoint:** run the reaper manually while the node is on → node gone. Run drift manually → exit 0, no issue. Create drift by hand (add a tag in the console) → issue opened. Remove the manual change.
 
@@ -451,6 +452,7 @@ Answers are deliberately not written here.
 | 14 | `gha-apply` drifting towards `AdministratorAccess` during debugging. | Add actions one `AccessDenied` at a time; the single broad statement (`ec2:*` in-region) is documented. |
 | 15 | Trivy evaluates `count`: with `node_enabled = false` it never checks the instance and still passes. | Every scan passes `--tf-vars infra/trivy.tfvars` (`node_enabled = true`). Found in Phase 3 with a deliberately broken copy. |
 | 16 | A condition key holds a different value than the API shows. For Canonical's Ubuntu AMIs, `describe-images` gives the owner ID `099720109477`, but `ec2:Owner` is `amazon`. Plan-mode tests check only the policy text. | Only a real call proves a guardrail. Decode the authorization message of a denied call with `tf-admin` (`sts:DecodeAuthorizationMessage`; `claude-ro` may not). Found in Phase 5. |
+| 17 | A refresh-only plan exits with 2 although no object changed. For this lab, Terraform 1.17 prints "No changes", and `terraform show -json` gives `applyable: true` and an empty `resource_drift`. A `local_file` test exits with 0. | `drift.yml` counts the `resource_drift` entries and uses the exit code only to stop on an error. Found in the Phase 6 checkpoint: issue #15 reported drift that was not there. |
 
 ---
 
