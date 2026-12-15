@@ -2,6 +2,22 @@
 
 Newest entry first. Each entry: what happened, why, what changed.
 
+## 2026-12-15: A repository variable prints in the public run log, a secret does not
+
+**What happened.** The Phase 4 workflow needs the AWS account ID, inside the role ARNs, and the state bucket's name, for `terraform init`. As repository variables, both would print unmasked in the public run log. GitHub prints a variable wherever a step uses it, before any `::add-mask::` can run.
+
+**Why it matters.** The account ID is not a credential, but targeted probing of an account starts with it, and this repository keeps it out of everything public. Masking also covers only the run log. Text that a workflow posts itself, such as a pull request comment or the job summary, is never masked.
+
+**What changed.** The two values became the repository secrets `ACCOUNT_ID` and `TF_STATE_BUCKET`. GitHub masks secrets from the first line of every job, and the workflow builds the role ARNs from `ACCOUNT_ID`. A redaction step replaces both values in the comment and the job summary, and fails if either value is still there. The first runs, on pull request 9 and the apply on `main`, show neither value in the comment or the logs.
+
+## 2026-12-15: A new Terraform output needs an apply
+
+**What happened.** After `bootstrap/outputs.tf` gained `github_settings_commands`, `terraform output -raw github_settings_commands` failed with `Output "github_settings_commands" not found`. The `terraform plan` just before had listed the new output.
+
+**Why.** `terraform output` reads the state, not the configuration. A plan only shows new outputs; an apply saves them, even when no resource changes and the plan shows only "Changes to Outputs".
+
+**What changed.** `bootstrap/README.md` says so next to the commands. The apply that followed changed no resource.
+
 ## 2026-12-15: Trivy skips a resource whose `count` is 0
 
 **What happened.** In Phase 3, `trivy config infra` passed without checking the instance at all. `infra/envs/lab` keeps `node_enabled = false`, so Trivy evaluates `count = 0` and the instance does not exist for it. A copy of `infra/` with IMDSv1 and an unencrypted root volume passed with exit code 0.

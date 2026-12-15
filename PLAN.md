@@ -3,7 +3,7 @@
 Terraform-managed AWS base + GitHub Actions pipeline that authenticates with OIDC (no AWS keys anywhere),
 plans on pull requests, applies only after approval, and runs one k3s node that can be switched on and off.
 
-Status: Phase 2 (bootstrap) applied on 2026-12-14; its checkpoint passed on 2026-12-15. Phase 3 (infra code, tests, local plan) passed its checkpoint on 2026-12-15. Phase 4 (pipeline) is in progress. Working folder: `C:\pokusy\projekt41`.
+Status: Phase 2 (bootstrap) applied on 2026-12-14; its checkpoint passed on 2026-12-15. Phase 3 (infra code, tests, local plan) passed its checkpoint on 2026-12-15. Phase 4 (pipeline and first apply) passed its checkpoint on 2026-12-15. Phase 5 is next. Working folder: `C:\pokusy\projekt41`.
 
 Repository: https://github.com/pdobesh/projekt41 (public, created 2026-12-13 14:35 UTC, default branch `main`).
 
@@ -253,13 +253,27 @@ Files in `bootstrap/`:
 - The sticky comment is found by a hidden marker (`<!-- terraform-plan -->`) and edited with `gh api`, so no third-party action is needed.
 - `tfplan` is uploaded, and `apply` runs, only on `main` and only when the plan has changes (exit code 2). A plan without changes asks for no approval.
 - `concurrency` is set for the whole workflow. While an apply waits for approval, every other run in the group waits too, and GitHub keeps only the newest pending run per group: a newer pending run cancels an older one.
-- Once the two secrets exist, the owner deletes the old repository variables `TF_STATE_BUCKET`, `ROLE_PLAN_ARN`, `ROLE_APPLY_ARN` and `ROLE_CLEANUP_ARN`.
+- The owner created the two secrets on 2026-12-15, piped from the bootstrap outputs after an apply that changed only the outputs. The owner then deleted the old repository variables `TF_STATE_BUCKET`, `ROLE_PLAN_ARN`, `ROLE_APPLY_ARN` and `ROLE_CLEANUP_ARN`; `AWS_REGION` is the only variable left.
 
 Steps:
 1. Open the PR with Phase 3 code. Expect: checks green, plan comment appears, merge blocked until review.
 2. Merge. Expect: plan on `main` → apply waits for approval → approve → apply creates network + IAM, no instance.
 
 **Checkpoint:** acceptance check 1 passes (plan comment, approval wait, successful apply). The PR comment and the job summary show `<account-id>` instead of the account ID, and the run log shows it nowhere beyond what the decision above accepts. Fix every `AccessDenied` by adding the exact action to the role in `bootstrap/` and re-applying bootstrap locally — that is how the policy becomes least-privilege by evidence, not by guessing.
+
+**Checkpoint passed on 2026-12-15.**
+- [x] Pull request 9 ([run 49562766811](https://github.com/pdobesh/projekt41/actions/runs/49562766811)): `check` and `plan` green. The plan comment showed `Plan: 10 to add, 0 to change, 0 to destroy.` and no instance, and `apply` was skipped, as on every pull request. The merge itself was not blocked, because the ruleset requires 0 approvals (section 2); the approval gate is the `prod` environment of `apply`.
+- [x] Rebase merge as e6c5a7e (noreply author and committer), then [run 49563577238](https://github.com/pdobesh/projekt41/actions/runs/49563577238) on `main`: the plan showed the same 10 resources, `tfplan` was uploaded with 1-day retention, `apply` waited for the owner's approval in `prod`, then reported `Apply complete! Resources: 10 added, 0 changed, 0 destroyed.`
+- [x] No `AccessDenied`. `gha-plan` (for `pull_request` and for `ref:refs/heads/main`) and `gha-apply` needed no permission beyond the bootstrap policies. The instance actions are first used in Phase 5.
+- [x] Checked read-only with `claude-ro` after the apply:
+  - the VPC `10.42.0.0/16` with DNS hostnames;
+  - the subnet `10.42.1.0/24` with public IPv4 on launch;
+  - the internet gateway, and the route `0.0.0.0/0` to it with one subnet association;
+  - the security group `lab-node` with no inbound rule and one outbound rule;
+  - the role `lab-node`, trusted by `ec2.amazonaws.com`, with only `AmazonSSMManagedInstanceCore`, and the instance profile `lab-node`;
+  - no instance tagged `Project = lab`;
+  - the state object `envs/lab/terraform.tfstate`, encrypted with SSE-S3 and versioned, and no lock file left behind.
+- [x] Public outputs. The PR comment and both run logs were searched for the real account ID and bucket name without printing them, and neither appears. The logs show `***` where a secret was used. The comment held no `<account-id>` either: in a first plan every ARN and owner ID is still `(known after apply)`, so there was nothing to replace. The job summary is written from the same text as the comment. The replacement itself was tested locally with fake values; plans of existing resources (Phases 5 and 6) will be its first real use.
 
 ### Phase 5 — Session on/off and access
 `session.yml`: `workflow_dispatch` with input `action` (`start` | `stop`), `environment: prod`, `concurrency: terraform-lab`, assume `gha-apply`, `terraform apply -var-file=lab.tfvars -var="node_enabled=<true|false>" -auto-approve`, then print `terraform output instance_id` into the step summary.
@@ -335,7 +349,7 @@ Two hours a day ≈ 0.22 USD/day ≈ 6–7 USD/month. A node forgotten for a mon
 
 ## 8. Acceptance checklist (from the brief)
 
-- [ ] A pull request shows the plan as a comment; the merge waits for approval; the apply succeeds.
+- [x] A pull request shows the plan as a comment; the merge waits for approval; the apply succeeds. *Passed 2026-12-15 (Phase 4): the apply after the merge waited for approval in `prod`.*
 - [ ] `aws ssm describe-instance-information` lists the node; `kubectl get nodes` shows `Ready` through SSM port forwarding.
 - [ ] `git grep -nE "AKIA|aws_secret_access_key"` finds nothing; the repository has no AWS credentials in GitHub Secrets (the list holds only `ACCOUNT_ID` and `TF_STATE_BUCKET`, which are not credentials; Phase 4).
 - [ ] `terraform test` passes with at least three assertions.
