@@ -28,9 +28,11 @@ terraform plan -out bootstrap.tfplan
 terraform apply bootstrap.tfplan
 ```
 
+From bash (WSL) the same steps work with `export AWS_PROFILE=tf-admin` and `cp` for the backup. The first `terraform init` on another operating system adds that platform's provider checksums to `.terraform.lock.hcl`; commit that change.
+
 Then:
 
-1. Confirm the subscription email from AWS Budgets.
+1. Confirm the verification email from AWS Budgets (the sender ends in `@aws.com`). Until the address is verified, the budget sends no alerts to it. An address already verified in this account gets no new email. The link is valid for 12 hours and opens the AWS console: sign in there with your usual console identity, not as root. To get a new link, open the budget in the Budgets console. Choose **Send Notification** if the address shows as Inactive, or **Resend verification** if it shows as Pending.
 2. Store the outputs as repository variables. Print the commands, check them, then paste the printed lines into PowerShell (use `-raw`: without it Terraform prints a quoted string that PowerShell would only echo):
 
    ```powershell
