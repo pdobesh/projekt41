@@ -3,7 +3,7 @@
 Terraform-managed AWS base + GitHub Actions pipeline that authenticates with OIDC (no AWS keys anywhere),
 plans on pull requests, applies only after approval, and runs one k3s node that can be switched on and off.
 
-Status: planning. Working folder: `C:\pokusy\projekt41`.
+Status: Phase 2 (bootstrap) applied on 2026-12-14; its checkpoint passed on 2026-12-15. Phase 3 is next. Working folder: `C:\pokusy\projekt41`.
 
 Repository: https://github.com/pdobesh/projekt41 (public, created 2026-12-13 14:35 UTC, default branch `main`).
 
@@ -71,12 +71,12 @@ The AI never does these. Tick them off before Phase 2.
 - [x] Two IAM users for the CLI: `tf-admin` (the owner's write access, used for the bootstrap apply) and `claude-ro` (AWS managed `ReadOnlyAccess`, the only identity Claude uses to inspect the account). Their access keys live only in `~/.aws/credentials`, never in the repository. Deactivate them when the lab is finished.
 - [x] Check `m7i-flex.large` is launchable on this account: `aws ec2 describe-instance-types --filters Name=free-tier-eligible,Values=true --region eu-north-1`. It is on the free-tier list for new accounts. *Checked 2026-12-13: free-tier eligible and offered in all three eu-north-1 Availability Zones.*
 - [x] Service Quotas: "Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances" ≥ 2 vCPU in eu-north-1. Request an increase early if lower. *Checked 2026-12-13: 16 vCPU.*
-- [ ] Email address for budget alerts (will need confirmation).
+- [x] Email address for budget alerts. It is set only in the gitignored `bootstrap/terraform.tfvars` and was verified on 2026-12-15 (Phase 2).
 
 ### GitHub
 - [x] Create the **public** repository (private repos on the free plan do not get environment protection rules). Done 2026-12-13.
 - [x] Install Git for Windows. Done 2026-12-13 (per-user install, `%LOCALAPPDATA%\Programs\Git`). This repository commits with the GitHub noreply address set in the local git config.
-- [ ] Add the `workflow` scope to the `gh` token: `gh auth refresh -h github.com -s workflow`. Without it, pushing files under `.github/workflows/` over HTTPS is rejected.
+- [x] Add the `workflow` scope to the `gh` token: `gh auth refresh -h github.com -s workflow`. Without it, pushing files under `.github/workflows/` over HTTPS is rejected. *Checked 2026-12-15 on the Windows `gh` token; the WSL `gh` token had it on 2026-12-14.*
 - [x] GitHub account keeps its email private and blocks command-line pushes that expose it (2026-12-13).
 - [x] Ruleset `main-protection` on the default branch (2026-12-13): pull request required with 0 approvals (a solo owner cannot approve their own pull request), merge method rebase only, no force push, no deletion, no bypass. Direct pushes to `main` are rejected.
 - [ ] Add the required status check `terraform / plan` to the ruleset after its first green run in Phase 4. Requiring a check that does not exist yet would block every merge.
@@ -161,7 +161,7 @@ Files in `bootstrap/`:
 
 **Checkpoint:** `terraform apply` in `bootstrap/` succeeds; bucket policy denies plain HTTP (`aws s3api get-bucket-policy`); budget shows in the console; confirmation email accepted; `bootstrap/terraform.tfstate` exists locally, is gitignored, and has a backup copy outside the repo.
 
-**Implementation (code written 2026-12-13, not applied yet):**
+**Implementation (code written 2026-12-13, applied 2026-12-14):**
 - The bucket name is `projekt41-tfstate-<random hex>`. It is never committed; workflows read it from the repository variable `TF_STATE_BUCKET`. A name predictable from this public repository could be registered by someone else first. The bucket has `prevent_destroy`, a TLS 1.2 minimum next to the TLS-only rule, and ownership controls `BucketOwnerEnforced`.
 - Trust policies match `sub` with `StringEquals` against the four values confirmed in Phase 1, not `StringLike`.
 - `gha-apply` has explicit Deny guardrails: only `m7i-flex.large` with IMDSv2 required, hop limit 1 and default tenancy, only from Canonical AMIs; no standalone volumes, the root volume encrypted, up to 30 GiB, gp3 baseline performance; no in-place change of an instance or volume (`ModifyInstanceAttribute`, `ModifyInstanceMetadataOptions`, `ModifyVolume`, `StopInstances`), because the EC2 reference does not say whether those actions' condition keys carry the new value; no inbound security group rules; no snapshots, images or exports; no NAT gateway, Elastic IP, endpoints, VPN, peering, reservations, dedicated hosts or Spot; no IAM users, keys, policies or identity providers; no change to any `gha-*` role. The full list with reasons is in `bootstrap/README.md`.
@@ -169,7 +169,17 @@ Files in `bootstrap/`:
 - `gha-cleanup` may terminate only instances tagged `Project = lab`; an explicit Deny blocks every create, start and pass action. It writes the state, because the reaper runs `terraform apply`.
 - `bootstrap/tests/bootstrap.tftest.hcl` runs in plan mode with mocked providers (no AWS credentials) and checks the trust policies, the least-privilege rules, the guardrails, the IAM size limit of the inline policies, the bucket settings and the budget. The owner runs `terraform test` before the first apply.
 - Reviewed twice by the `public-repo-security` agent. Fixed: trust policy of `lab-*` roles, missing EC2 guardrails (ingress, IMDS, encryption, in-place changes, tenancy, AMI owner, standalone volumes, more network costs). Accepted, with reasons in `bootstrap/README.md` ("Accepted risks"): the guardrails are a deny list on top of `ec2:*` (an allow-list after Phase 3), pull requests can read the state and `user_data` (so no secrets there, ever), instance count, branch check left to GitHub environments, lock file writable by `gha-plan`, state writable by `gha-apply` and `gha-cleanup`.
+- No `thumbprint_list`: AWS provider 6 makes it optional, and AWS does not validate the thumbprint for this provider.
+- Five repository variables, printed by the output `github_variable_commands`: `AWS_REGION`, `TF_STATE_BUCKET`, `ROLE_PLAN_ARN`, `ROLE_APPLY_ARN`, `ROLE_CLEANUP_ARN`. No `AWS_ACCOUNT_ID` variable: a variable prints unmasked in the public run log (Phase 4, *Public outputs*).
 - How to apply: `bootstrap/README.md`.
+
+**Applied 2026-12-14** by the owner with `tf-admin`, from WSL (Terraform 1.17.1): 22 resources added. Checked read-only with `claude-ro` the same day:
+- [x] The bucket policy denies plain HTTP (`aws:SecureTransport = false`) and TLS below 1.2. Versioning, AES256, the public access block (all four settings), `BucketOwnerEnforced` and the lifecycle rule are in place. The bucket is in eu-north-1 and still empty.
+- [x] The OIDC provider has the client ID `sts.amazonaws.com`. Each role trusts exactly its `sub` values with `aud = sts.amazonaws.com`, has a 1 h session limit, its inline policies and no managed policy.
+- [x] The budget `projekt41-monthly`: 25 USD a month, credits and refunds excluded, alerts at 5, 10 and 25 USD to one email address.
+- [x] Confirmation email accepted on 2026-12-15: AWS User Notifications shows the address as `active`. AWS Budgets sends no alerts to an address until it is verified. A verification link is valid for 12 hours, and the links sent during the apply had expired. The owner therefore requested a new link from the budget's page in the Budgets console. The link opens the AWS console: sign in there through AWS Builder ID, not as root, because root has no MFA (Phase 0).
+- [x] `bootstrap/terraform.tfstate` exists locally, is gitignored, and has an identical copy outside the repository.
+- [x] The five repository variables are set (2026-12-15), and their values match the bootstrap outputs. Checked with `gh api`, comparing the values without printing them. There are no environment variables and no secrets.
 
 ### Phase 3 — Terraform modules, environment, tests (local plan first)
 **`infra/modules/network`**
