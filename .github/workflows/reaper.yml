@@ -1,0 +1,144 @@
+name: reaper
+
+# Phase 6 of PLAN.md. Every night at 23:00 UTC (midnight or 1 am in Prague) the k3s node is
+# switched off: terraform apply with node_enabled = false, as gha-cleanup. That role can
+# only terminate instances tagged Project = lab and write the state, so the run needs no
+# approval: the environment cleanup has no reviewer and accepts deployments only from main.
+# When the node is already off, the apply changes nothing.
+#
+# If anything else differs from the code on main, the apply fails, because gha-cleanup can
+# neither create nor change anything. That is intended (PLAN.md, Phase 6): GitHub reports
+# the failed run. Check that no node is left running, then fix the cause through a pull
+# request.
+#
+# A session started shortly before 23:00 UTC is ended by the reaper. GitHub may start a
+# scheduled run late, and it disables the schedule after 60 days without activity in a
+# public repository; the Actions tab then offers to enable it again.
+#
+# Public outputs (PLAN.md, Phase 4, decision (b)). The account ID and the state bucket name
+# are the repository secrets ACCOUNT_ID and TF_STATE_BUCKET, which GitHub masks in the run
+# log. The job summary is not masked, so it goes through the same redaction as in
+# terraform.yml.
+#
+# The repository requires every action to be pinned to a full commit SHA.
+
+on:
+  schedule:
+    - cron: "0 23 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+# The same group as terraform.yml, session.yml and drift.yml: one run at a time on the
+# state, never cancelled. A reaper run that waits behind another run is replaced when a
+# newer run joins the queue (PLAN.md, Phase 4).
+concurrency:
+  group: terraform-lab
+  cancel-in-progress: false
+
+env:
+  TF_IN_AUTOMATION: "1"
+  TF_INPUT: "0"
+
+jobs:
+  apply:
+    name: apply
+    # cleanup accepts deployments only from main; the condition keeps that rule in the
+    # repository as well. A scheduled run always runs on main.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # No reviewer in cleanup: the run starts without an approval.
+    environment: cleanup
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: infra/envs/lab
+    steps:
+      - name: Check out
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the Terraform version
+        id: terraform-version
+        run: echo "version=$(tr -d '[:space:]' < "${GITHUB_WORKSPACE}/.terraform-version")" >> "${GITHUB_OUTPUT}"
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ steps.terraform-version.outputs.version }}
+          terraform_wrapper: false
+
+      # gha-cleanup trusts only environment:cleanup. The session name carries the run ID, so
+      # CloudTrail shows which run made a call.
+      - name: Assume gha-cleanup
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.ACCOUNT_ID }}:role/gha-cleanup
+          role-session-name: reaper-${{ github.run_id }}
+          aws-region: ${{ vars.AWS_REGION }}
+          allowed-account-ids: ${{ secrets.ACCOUNT_ID }}
+          mask-aws-account-id: true
+
+      # Partial backend configuration: the bucket name is not in backend.tf (PLAN.md, Phase 3).
+      - name: Init
+        env:
+          TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+        run: terraform init -backend-config="bucket=${TF_STATE_BUCKET}"
+
+      # lab.tfvars sets node_enabled = false as well. The reaper passes it explicitly, so it
+      # keeps switching the node off whatever lab.tfvars says.
+      - name: Apply
+        run: |
+          set -euo pipefail
+          terraform apply -no-color -auto-approve -var-file=lab.tfvars -var="node_enabled=false" | tee apply.log
+
+      # Terraform keeps no null output in the state, so with the node off instance_id is
+      # missing (PLAN.md, Phase 5). The run fails if the state still has an instance.
+      - name: Check that no node is left
+        id: node
+        run: |
+          set -euo pipefail
+          id=$(terraform output -json | jq -r '.instance_id.value // empty')
+          if [ -n "${id}" ]; then
+            echo "The apply finished, but the state still has the instance ${id}." >&2
+            exit 1
+          fi
+
+      # The shared redaction (PLAN.md, Phase 4): masking covers only the run log, not the job
+      # summary. If either value is still in the text after the replacement, the step fails
+      # and writes nothing. It runs after a failure too, because a failed run may leave the
+      # node running.
+      - name: Write the redacted summary
+        if: always() && steps.checkout.outcome == 'success'
+        env:
+          ACCOUNT_ID: ${{ secrets.ACCOUNT_ID }}
+          TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+          RESULT: ${{ steps.node.outcome }}
+        run: |
+          set -euo pipefail
+          : "${ACCOUNT_ID:?secret ACCOUNT_ID is not set}" "${TF_STATE_BUCKET:?secret TF_STATE_BUCKET is not set}"
+          {
+            echo "### Reaper"
+            echo
+            if [ "${RESULT}" != "success" ]; then
+              echo "The run failed; the run log shows why. A node may still be running and costing money: look for an instance tagged \`Project = lab\` and run \`session.yml\` with \`stop\`."
+            else
+              grep -m 1 '^Apply complete!' apply.log || true
+              echo
+              echo "No node: nothing is running."
+            fi
+          } > summary.md
+          text=$(cat summary.md)
+          text=${text//"${ACCOUNT_ID}"/<account-id>}
+          text=${text//"${TF_STATE_BUCKET}"/<state-bucket>}
+          printf '%s\n' "${text}" > summary.md
+          if grep -qF -e "${ACCOUNT_ID}" -e "${TF_STATE_BUCKET}" summary.md; then
+            echo "Redaction failed; nothing is written." >&2
+            exit 1
+          fi
+          cat summary.md >> "${GITHUB_STEP_SUMMARY}"
