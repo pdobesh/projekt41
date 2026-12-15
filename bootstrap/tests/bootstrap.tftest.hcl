@@ -385,3 +385,12 @@ run "bucket_name_stays_within_63_characters" {
     error_message = "The bucket name must be a valid S3 name of at most 63 characters."
   }
 }
+
+run "outputs_with_account_id_or_bucket_name_are_sensitive" {
+  command = plan
+
+  assert {
+    condition     = issensitive(output.account_id) && issensitive(output.state_bucket_name) && issensitive(output.role_arns)
+    error_message = "account_id, state_bucket_name and role_arns must be sensitive, so that an apply or a plain terraform output shows <sensitive> instead of the value."
+  }
+}
