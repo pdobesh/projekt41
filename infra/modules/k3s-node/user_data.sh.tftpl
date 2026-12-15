@@ -1,0 +1,9 @@
+#!/bin/bash
+# Rendered by templatefile() in main.tf. cloud-init runs it once, as root, at first boot.
+# The installer comes from the same k3s release tag as the binary, and it checks the
+# binary against the release's sha256sum file. Never put a secret here: user_data is
+# readable by everyone who can run a plan.
+set -euo pipefail
+
+curl -sfL 'https://raw.githubusercontent.com/k3s-io/k3s/${urlencode(k3s_version)}/install.sh' \
+  | INSTALL_K3S_VERSION='${k3s_version}' sh -s - server --disable traefik --disable servicelb

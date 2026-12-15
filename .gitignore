@@ -11,6 +11,9 @@ override.tf.json
 *_override.tf
 *_override.tf.json
 
+# Backend settings files would hold the state bucket name, which is never committed
+*.tfbackend
+
 # Bootstrap inputs stay on the owner's machine (account ID, email for budgets)
 bootstrap/terraform.tfvars
 bootstrap/*.auto.tfvars
