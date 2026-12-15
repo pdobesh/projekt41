@@ -25,6 +25,8 @@ The full plan, phases, decisions and acceptance checks are in [PLAN.md](PLAN.md)
 | `.trivyignore` | Accepted Trivy findings, each with its reason |
 | `.github/workflows/terraform.yml` | Pull requests: checks and the plan as a comment. `main`: the plan, the owner's approval, then the apply of exactly that plan |
 | `.github/workflows/session.yml` | Manual start and stop of the k3s node, approved by the owner |
+| `.github/workflows/reaper.yml` | Every night at 23:00 UTC: switches the node off, unattended, with a role that can only terminate it |
+| `.github/workflows/drift.yml` | Every Monday: a refresh-only plan; on drift it opens or updates an issue labelled `drift` |
 | `.github/workflows/oidc-claims.yml` | Temporary probe that prints the decoded OIDC token claims (never the token) |
 | `docs/access.md` | How to reach the node over SSM only: kubeconfig, port forwarding, `kubectl` |
 | `docs/learning-log.md` | What went wrong or surprised, and what changed because of it |

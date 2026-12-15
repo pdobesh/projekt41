@@ -2,7 +2,7 @@
 
 The node has no inbound rule, no SSH key and no open port. The only way in is AWS Systems Manager (SSM) Session Manager: the SSM agent on the node keeps an outbound connection to AWS, and the AWS CLI on your machine reaches the node through AWS. The Kubernetes API (port 6443) is reached through an SSM port forwarding session.
 
-A running node costs about 0.11 USD an hour (PLAN.md, section 7). Stop it the same day. Until the nightly reaper exists (PLAN.md, Phase 6), nothing else stops it.
+A running node costs about 0.11 USD an hour (PLAN.md, section 7). Stop it the same day. If you forget, the nightly reaper (`reaper.yml`, 23:00 UTC) switches it off; do not rely on it, because a scheduled run can start late or be replaced by a newer run in the queue.
 
 ## What you need
 
@@ -130,9 +130,9 @@ aws ec2 describe-instances \
 ## What else ends a session
 
 - A merge to `main` that touches `infra/` runs `terraform.yml`. Its apply, once approved, sets `node_enabled = false` and terminates the node; a pull request plan made while the node runs shows `1 to destroy` (PLAN.md, section 10, issue 7). Merge such changes between sessions.
-- The nightly reaper (Phase 6), once it exists.
+- The nightly reaper, `reaper.yml`, at 23:00 UTC (midnight or 1 am in Prague), without an approval. Do not start a session shortly before that time.
 
-All of them share the concurrency group `terraform-lab` with `session.yml`: one run at a time. GitHub keeps only the newest waiting run of a group, so a run that waits behind another one can be cancelled by a newer one; start it again.
+All of them share the concurrency group `terraform-lab` with `session.yml`, and so does the weekly `drift.yml`: one run at a time. GitHub keeps only the newest waiting run of a group, so a run that waits behind another one can be cancelled by a newer one; start it again.
 
 ## Troubleshooting
 

@@ -336,6 +336,18 @@ Steps:
 
 `drift.yml`: `schedule: cron '0 6 * * 1'` + `workflow_dispatch`, assume `gha-plan`, `terraform plan -refresh-only -detailed-exitcode -var-file=lab.tfvars`; on exit code 2, `permissions: issues: write` and `actions/github-script` opens an issue labelled `drift` with the plan output, redacted as in Phase 4, unless an open `drift` issue already exists (then comment on it).
 
+**Implementation (2026-12-15).**
+- Both workflows join `terraform-lab` (section 6), so the drift check never refreshes while an apply changes the lab: a node being terminated would look like drift. A newer waiting run replaces an older one (Phase 4). So a run queued around 23:00 UTC can replace a waiting reaper run, and the reaper ends a session started shortly before 23:00 UTC.
+- The reaper passes `-var=node_enabled=false` itself, whatever `lab.tfvars` says. It fails if the state still holds an instance, and it writes a redacted job summary after a failure too.
+  - `gha-cleanup` has the read permissions of `gha-plan` and may terminate tagged instances.
+  - The Phase 5 stop made no write call other than `TerminateInstances` (CloudTrail), so the reaper's apply should need nothing more. The checkpoint shows it.
+- The drift issue holds `terraform show` of the saved refresh-only plan. It goes through the shared redaction and is cut at 60,000 characters, like the PR comment. Checked locally with Terraform 1.17.1: after a change outside Terraform the refresh-only plan exits with 2, and `terraform show` lists the change under "Objects have changed outside of Terraform".
+- The `gh` CLI instead of `actions/github-script`. The CLI is preinstalled on the runner, and `terraform.yml` already posts its comment with it, so no action is added.
+  - Only the report job may write issues. It has no AWS access and no checkout, and it gets the redacted report as an artifact (1 day).
+  - It creates the label `drift` on first use. While a `drift` issue is open, later runs comment on it.
+- GitHub may start scheduled runs late, and it disables the schedule of a public repository after 60 days without activity.
+- The workflows' shell steps were tested locally as GitHub runs them (`bash -eo pipefail`), with fake `terraform`, `gh` and secrets: the redaction, the exit codes, the cut, the label and the choice between a new issue and a comment.
+
 **Checkpoint:** run the reaper manually while the node is on → node gone. Run drift manually → exit 0, no issue. Create drift by hand (add a tag in the console) → issue opened. Remove the manual change.
 
 ### Phase 7 — Hardening, documentation, acceptance
