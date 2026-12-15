@@ -187,7 +187,12 @@ locals {
       Condition = { StringEquals = { "ec2:Tenancy" = ["dedicated", "host"] } }
     },
     {
-      # Only Canonical's own Ubuntu AMIs; Marketplace AMIs can bill per hour.
+      # No Marketplace AMIs (they can bill per hour) and no AMIs from other accounts. EC2
+      # reports ec2:Owner = "amazon", not Canonical's owner ID, for an AMI with the owner
+      # alias amazon, and Canonical's Ubuntu AMIs carry that alias. The first RunInstances
+      # in Phase 5 was denied here until "amazon" was allowed (decoded authorization
+      # message). The key cannot tell Canonical from Amazon and the other providers with
+      # that alias.
       Sid       = "DenyAmisFromOtherOwners"
       Effect    = "Deny"
       Action    = "ec2:RunInstances"
