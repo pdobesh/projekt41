@@ -1,0 +1,304 @@
+name: terraform
+
+# Phase 4 of PLAN.md. A pull request that touches infra/ gets checks and a plan, posted as a
+# comment. On main the plan is saved, and after the owner approves it in the environment
+# prod, exactly that plan is applied.
+#
+# Public outputs (PLAN.md, Phase 4, decision (b)). The repository is public, so the run log,
+# the job summary and the pull request comment are public:
+#   - The AWS account ID and the state bucket name are the repository secrets ACCOUNT_ID and
+#     TF_STATE_BUCKET. GitHub masks secrets in the run log from the first line of every job.
+#     The role ARNs are built from ACCOUNT_ID; the region is the variable AWS_REGION.
+#   - Masking covers only the run log. The text this workflow posts itself (the job summary
+#     and the pull request comment) goes through the redaction step in the plan job.
+#   - The tfplan artifact holds the whole plan and cannot be redacted. It is uploaded only
+#     on main and kept for 1 day: the one accepted exception.
+#
+# Fork pull requests get neither secrets nor an OIDC token, so their plan job fails. That
+# is accepted. Never switch to pull_request_target.
+#
+# The repository requires every action to be pinned to a full commit SHA.
+
+on:
+  pull_request:
+    paths:
+      - infra/**
+      - .trivyignore
+      - .terraform-version
+      - .github/workflows/terraform.yml
+  push:
+    branches: [main]
+    paths:
+      - infra/**
+      - .trivyignore
+      - .terraform-version
+      - .github/workflows/terraform.yml
+
+permissions: {}
+
+# One run at a time for everything that uses the state; the later session, reaper and drift
+# workflows join the same group. No cancelling: a cancelled apply can leave the state locked.
+concurrency:
+  group: terraform-lab
+  cancel-in-progress: false
+
+env:
+  TF_IN_AUTOMATION: "1"
+  TF_INPUT: "0"
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # aquasecurity/* actions are not on the allow-list, so the release binary is installed
+      # directly and checked against its SHA-256 from the release's checksums file.
+      - name: Install Trivy
+        env:
+          TRIVY_VERSION: 0.76.1
+          TRIVY_SHA256: c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0
+        run: |
+          set -euo pipefail
+          archive="${RUNNER_TEMP}/trivy.tar.gz"
+          curl -sSfL -o "${archive}" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  ${archive}" | sha256sum --check --strict -
+          mkdir -p "${RUNNER_TEMP}/trivy"
+          tar -xzf "${archive}" -C "${RUNNER_TEMP}/trivy" trivy
+          echo "${RUNNER_TEMP}/trivy" >> "${GITHUB_PATH}"
+
+      # From the repository root, so that .trivyignore applies. infra/trivy.tfvars switches the
+      # node on: with count = 0 Trivy skips the instance and its IMDS and encryption checks
+      # (PLAN.md, Phase 3). --skip-check-update uses the checks built into the pinned release
+      # instead of downloading the newest bundle, so the verdict changes only with a commit.
+      - name: Trivy config scan
+        run: trivy config --severity HIGH,CRITICAL --exit-code 1 --skip-check-update --tf-vars infra/trivy.tfvars infra
+
+      - name: Read the Terraform version
+        id: terraform-version
+        run: echo "version=$(tr -d '[:space:]' < .terraform-version)" >> "${GITHUB_OUTPUT}"
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ steps.terraform-version.outputs.version }}
+          terraform_wrapper: false
+
+      - name: Format
+        run: terraform fmt -check -recursive infra
+
+      # The tests use a mocked provider: no AWS credentials.
+      - name: Validate and test the modules
+        run: |
+          set -euo pipefail
+          for dir in infra/modules/network infra/modules/k3s-node; do
+            terraform -chdir="${dir}" init -backend=false
+            terraform -chdir="${dir}" validate
+            terraform -chdir="${dir}" test
+          done
+
+      - name: Validate the lab environment
+        run: |
+          set -euo pipefail
+          terraform -chdir=infra/envs/lab init -backend=false
+          terraform -chdir=infra/envs/lab validate
+
+  plan:
+    name: plan
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    outputs:
+      exitcode: ${{ steps.plan.outputs.exitcode }}
+    defaults:
+      run:
+        working-directory: infra/envs/lab
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the Terraform version
+        id: terraform-version
+        run: echo "version=$(tr -d '[:space:]' < "${GITHUB_WORKSPACE}/.terraform-version")" >> "${GITHUB_OUTPUT}"
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ steps.terraform-version.outputs.version }}
+          terraform_wrapper: false
+
+      # gha-plan trusts pull_request and ref:refs/heads/main. The session name carries the
+      # run ID, so CloudTrail shows which run made a call.
+      - name: Assume gha-plan
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.ACCOUNT_ID }}:role/gha-plan
+          role-session-name: terraform-plan-${{ github.run_id }}
+          aws-region: ${{ vars.AWS_REGION }}
+          allowed-account-ids: ${{ secrets.ACCOUNT_ID }}
+          mask-aws-account-id: true
+
+      # Partial backend configuration: the bucket name is not in backend.tf (PLAN.md, Phase 3).
+      - name: Init
+        env:
+          TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+        run: terraform init -backend-config="bucket=${TF_STATE_BUCKET}"
+
+      - name: Plan
+        id: plan
+        run: |
+          set +e
+          terraform plan -var-file=lab.tfvars -out=tfplan -no-color -detailed-exitcode
+          code=$?
+          set -e
+          echo "exitcode=${code}" >> "${GITHUB_OUTPUT}"
+          # 0 = no changes, 2 = changes, 1 = error.
+          if [ "${code}" -eq 1 ]; then exit 1; fi
+
+      # The shared redaction (PLAN.md, Phase 4). Masking covers only the run log, not the job
+      # summary or the comment, which this workflow sends through the API. If either value is
+      # still in the text after the replacement, the step fails and nothing is posted.
+      - name: Write the redacted plan
+        env:
+          ACCOUNT_ID: ${{ secrets.ACCOUNT_ID }}
+          TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+          EXITCODE: ${{ steps.plan.outputs.exitcode }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          : "${ACCOUNT_ID:?secret ACCOUNT_ID is not set}" "${TF_STATE_BUCKET:?secret TF_STATE_BUCKET is not set}"
+          plan=$(terraform show -no-color tfplan)
+          plan=${plan//"${ACCOUNT_ID}"/<account-id>}
+          plan=${plan//"${TF_STATE_BUCKET}"/<state-bucket>}
+          printf '%s\n' "${plan}" > plan.txt
+          if grep -qF -e "${ACCOUNT_ID}" -e "${TF_STATE_BUCKET}" plan.txt; then
+            echo "Redaction failed; nothing is posted." >&2
+            exit 1
+          fi
+          if [ "${EXITCODE}" -eq 0 ]; then
+            result="No changes."
+          elif [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            result="Changes. After the merge, \`main\` plans again, and that plan is applied only after the owner's approval."
+          else
+            result="Changes. The apply job applies exactly this plan after the owner's approval."
+          fi
+          limit=60000
+          size=$(wc -c < plan.txt)
+          {
+            echo "<!-- terraform-plan -->"
+            echo "### Terraform plan for \`infra/envs/lab\`"
+            echo
+            echo "${result}"
+            echo
+            echo '````text'
+            head -c "${limit}" plan.txt
+            # plan.txt ends with a newline; a cut plan may end in the middle of a line.
+            if [ "${size}" -gt "${limit}" ]; then echo; fi
+            echo '````'
+            if [ "${size}" -gt "${limit}" ]; then
+              echo
+              echo "Cut at ${limit} characters. The whole plan is in the run log."
+            fi
+            echo
+            echo "Run: ${RUN_URL}"
+          } > comment.md
+          cat comment.md >> "${GITHUB_STEP_SUMMARY}"
+
+      # A sticky comment: the workflow edits its own earlier comment, found by the hidden
+      # marker, instead of adding one per push.
+      - name: Comment on the pull request
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          body=$(jq -n --rawfile body comment.md '{body: $body}')
+          id=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- terraform-plan -->"))) | .id' | tail -n 1)
+          if [ -n "${id}" ]; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${id}" --input - <<<"${body}" > /dev/null
+          else
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --input - <<<"${body}" > /dev/null
+          fi
+
+      - name: Upload the plan for the apply job
+        if: github.event_name == 'push' && steps.plan.outputs.exitcode == '2'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tfplan
+          path: infra/envs/lab/tfplan
+          retention-days: 1
+          if-no-files-found: error
+
+  apply:
+    name: apply
+    needs: plan
+    # Only on main, and only when the plan has changes: a plan without changes asks for no
+    # approval.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.exitcode == '2'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The approval gate: the job waits here until the owner approves.
+    environment: prod
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: infra/envs/lab
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the Terraform version
+        id: terraform-version
+        run: echo "version=$(tr -d '[:space:]' < "${GITHUB_WORKSPACE}/.terraform-version")" >> "${GITHUB_OUTPUT}"
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ steps.terraform-version.outputs.version }}
+          terraform_wrapper: false
+
+      # gha-apply trusts only environment:prod.
+      - name: Assume gha-apply
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.ACCOUNT_ID }}:role/gha-apply
+          role-session-name: terraform-apply-${{ github.run_id }}
+          aws-region: ${{ vars.AWS_REGION }}
+          allowed-account-ids: ${{ secrets.ACCOUNT_ID }}
+          mask-aws-account-id: true
+
+      - name: Init
+        env:
+          TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+        run: terraform init -backend-config="bucket=${TF_STATE_BUCKET}"
+
+      - name: Download the reviewed plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tfplan
+          path: infra/envs/lab
+
+      # A saved plan applies without a prompt, and only what was reviewed. If the state
+      # changed after the plan, Terraform rejects the stale plan.
+      - name: Apply the reviewed plan
+        run: terraform apply -no-color tfplan

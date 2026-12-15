@@ -33,12 +33,15 @@ From bash (WSL) the same steps work with `export AWS_PROFILE=tf-admin` and `cp` 
 Then:
 
 1. Confirm the verification email from AWS Budgets (the sender ends in `@aws.com`). Until the address is verified, the budget sends no alerts to it. An address already verified in this account gets no new email. The link is valid for 12 hours and opens the AWS console: sign in there with your usual console identity, not as root. To get a new link, open the budget in the Budgets console. Choose **Send Notification** if the address shows as Inactive, or **Resend verification** if it shows as Pending.
-2. Store the outputs as repository variables. Print the commands, check them, then paste the printed lines into PowerShell (use `-raw`: without it Terraform prints a quoted string that PowerShell would only echo):
+2. Store what the workflows need in GitHub: the region as a repository variable, the account ID and the state bucket name as repository secrets, because GitHub masks secrets in the public run log (PLAN.md, Phase 4). Print the commands, check them, then run the printed lines in this directory, in PowerShell or bash (use `-raw`: without it Terraform prints a quoted string that PowerShell would only echo). The secret values go from `terraform output` straight into `gh` through a pipe, so they never appear on a command line or in the shell history:
 
    ```powershell
-   terraform output -raw github_variable_commands
-   gh variable list --repo pdobesh/projekt41   # afterwards: five variables
+   terraform output -raw github_settings_commands
+   gh variable list --repo pdobesh/projekt41   # afterwards: AWS_REGION only
+   gh secret list --repo pdobesh/projekt41     # afterwards: ACCOUNT_ID and TF_STATE_BUCKET
    ```
+
+   Outputs live in the state. After a change to `outputs.tf`, run `terraform apply` again: it changes no resource, it only saves the new outputs.
 3. Copy `terraform.tfstate` somewhere safe outside the repository.
 
 ## What the roles can do

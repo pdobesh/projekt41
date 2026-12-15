@@ -1,7 +1,7 @@
 data "aws_caller_identity" "current" {}
 
 # Random suffix for the state bucket name. The name is not committed anywhere: the
-# workflows read it from the repository variable TF_STATE_BUCKET. A name that is
+# workflows read it from the repository secret TF_STATE_BUCKET. A name that is
 # predictable from this public repository could be registered by someone else first.
 resource "random_id" "state_bucket" {
   byte_length = 4
