@@ -1,10 +1,15 @@
 output "state_bucket_name" {
-  description = "State bucket for infra/. Store it as the repository variable TF_STATE_BUCKET, not in a file."
+  description = "State bucket for infra/. Store it as the repository secret TF_STATE_BUCKET (see github_settings_commands), never in a file or a repository variable."
   value       = aws_s3_bucket.state.bucket
 }
 
+output "account_id" {
+  description = "Store it as the repository secret ACCOUNT_ID (see github_settings_commands). The workflows build the role ARNs from it."
+  value       = local.account_id
+}
+
 output "role_arns" {
-  description = "ARNs of the three pipeline roles."
+  description = "ARNs of the three pipeline roles. The workflows build them from the secret ACCOUNT_ID and the role name."
   value       = { for name, role in aws_iam_role.github : name => role.arn }
 }
 
@@ -13,13 +18,11 @@ output "node_role_name" {
   value       = local.node_role_name
 }
 
-output "github_variable_commands" {
-  description = "Commands that store the outputs as GitHub repository variables (not secrets: none of them is a credential). Print with terraform output -raw: one plain command per line, ready to paste into PowerShell."
+output "github_settings_commands" {
+  description = "Commands that store what the workflows need in GitHub: the region as a repository variable, the account ID and the state bucket name as repository secrets, which GitHub masks in the public run log (PLAN.md, Phase 4). The secret values go through a pipe, never onto a command line. Print with terraform output -raw, then run the lines in this directory, in bash or PowerShell."
   value = format("%s\n", join("\n", [
     "gh variable set AWS_REGION --repo ${var.github_owner}/${var.github_repo} --body ${var.region}",
-    "gh variable set TF_STATE_BUCKET --repo ${var.github_owner}/${var.github_repo} --body ${aws_s3_bucket.state.bucket}",
-    "gh variable set ROLE_PLAN_ARN --repo ${var.github_owner}/${var.github_repo} --body ${aws_iam_role.github["gha-plan"].arn}",
-    "gh variable set ROLE_APPLY_ARN --repo ${var.github_owner}/${var.github_repo} --body ${aws_iam_role.github["gha-apply"].arn}",
-    "gh variable set ROLE_CLEANUP_ARN --repo ${var.github_owner}/${var.github_repo} --body ${aws_iam_role.github["gha-cleanup"].arn}",
+    "terraform output -raw account_id | gh secret set ACCOUNT_ID --repo ${var.github_owner}/${var.github_repo}",
+    "terraform output -raw state_bucket_name | gh secret set TF_STATE_BUCKET --repo ${var.github_owner}/${var.github_repo}",
   ]))
 }

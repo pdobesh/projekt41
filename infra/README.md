@@ -41,12 +41,12 @@ trivy config --severity HIGH,CRITICAL --exit-code 1 --tf-vars infra/trivy.tfvars
 
 Without `--tf-vars infra/trivy.tfvars`, Trivy evaluates `count = 0` and skips the instance, so its IMDS and encryption checks never run.
 
-Plan against the account. The state bucket's name is never committed: the backend gets it from the repository variable `TF_STATE_BUCKET`, the same source the workflows use. Later `terraform init` runs reuse it from `.terraform/` (gitignored).
+Plan against the account. The state bucket's name is never committed. The workflows get it from the repository secret `TF_STATE_BUCKET`, which cannot be read back; locally it comes from the bootstrap output, so this works only on the machine that holds `bootstrap/terraform.tfstate`. Later `terraform init` runs reuse it from `.terraform/` (gitignored).
 
 ```powershell
 cd infra/envs/lab
 $env:AWS_PROFILE = "default"   # claude-ro (read-only); the owner can use tf-admin
-terraform init "-backend-config=bucket=$(gh variable get TF_STATE_BUCKET --repo pdobesh/projekt41)"
+terraform init "-backend-config=bucket=$(terraform -chdir=../../bootstrap output -raw state_bucket_name)"
 terraform validate
 terraform plan '-var-file=lab.tfvars' -lock=false
 ```

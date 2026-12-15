@@ -45,7 +45,8 @@ Patterns (extended regex, copy them exactly; `|` means alternation):
 - BLOCK, kubeconfig credentials: `(client-key-data|client-certificate-data|certificate-authority-data):\s*[A-Za-z0-9+/=]{20,}`
 - BLOCK, Slack token: `xox[abprs]-[A-Za-z0-9-]{10,}`
 - WARN (BLOCK if it looks like a real value): `(password|passwd|secret|token)\s*[:=]\s*["'][^"'$]{8,}["']`
-- WARN, AWS account ID in a file: `arn:aws:[a-z0-9-]+:[a-z0-9-]*:[0-9]{12}:` (it should come from a repository variable or a data source)
+- WARN, AWS account ID in a file: `arn:aws:[a-z0-9-]+:[a-z0-9-]*:[0-9]{12}:` (workflows take it from the secret `ACCOUNT_ID`, Terraform from a data source)
+- WARN, the real state bucket name: `projekt41-tfstate-[0-9a-f]{8}` (it is the secret `TF_STATE_BUCKET` and is never committed). The suffix `0a1b2c3d` in `bootstrap/tests/` is the mocked `random_id` of the tests, not the real name: ignore it.
 
 None of these patterns matches its own text, so this file does not trigger them.
 
@@ -72,7 +73,7 @@ git check-ignore --no-index .env.example    # must print nothing
 BLOCK:
 - Trigger `pull_request_target`, or `workflow_run`, combined with a checkout of the pull request head or with running code from it.
 - Script injection: `${{ github.event.* }}` fields that an outsider controls (pull request or issue title or body, comment body, `head_ref`, branch names, commit messages, review body) used directly inside `run:` or inside `actions/github-script` `script:`. They must go through `env:` first.
-- Any use of `secrets.AWS_*`, or any long-lived cloud credential in secrets. The design is OIDC only.
+- Any use of `secrets.AWS_*`, or a long-lived cloud credential in any secret. AWS access is OIDC only.
 - Printing the OIDC token or its request token: `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, `ACTIONS_ID_TOKEN_REQUEST_URL` or the raw result of `core.getIDToken` written to the log or to an output. Printing decoded claims (`sub`, `aud`, …) is fine.
 - `permissions: write-all`, or no `permissions` key at all (workflow and job level both missing).
 - `runs-on: self-hosted` (on a public repository anyone who opens a pull request can run code on it).
@@ -81,7 +82,11 @@ BLOCK:
 
 WARN:
 - `id-token: write` on a job that does not assume an AWS role.
-- Third-party actions (owner other than `actions`, `github`, `aws-actions`, `hashicorp`) not pinned to a full 40-character commit SHA. Owner-provided actions pinned to a major tag are INFO until Phase 7 of PLAN.md, then WARN.
+- Any action not pinned to a full 40-character commit SHA. The repository requires SHA pinning since 2026-12-15, so such a workflow fails to run.
+- A tool downloaded in a workflow (`curl`, `wget`) and run without a check against a checksum pinned in the workflow.
+- A secret other than `GITHUB_TOKEN`, `ACCOUNT_ID` and `TF_STATE_BUCKET`. Those two are identifiers, not credentials; they are secrets only so that GitHub masks them in the public run log (PLAN.md, Phase 4).
+- The account ID, a role ARN or the state bucket name taken from `vars.*` or written into a workflow: a variable prints unmasked in the public run log.
+- Text a workflow posts through the API or into `$GITHUB_STEP_SUMMARY` (a pull request comment, an issue, the job summary) that does not pass a redaction step replacing the values of `ACCOUNT_ID` and `TF_STATE_BUCKET`. Masking covers only the run log.
 - A workflow that writes state (`apply`) without a `concurrency:` group.
 - `actions/checkout` without `persist-credentials: false` in a job that later runs untrusted code.
 - Uploading artifacts that may contain plan files with sensitive values, with retention longer than a few days.
@@ -124,9 +129,11 @@ Include its findings, honouring `.trivyignore` only where each entry has a justi
 | Check | Call | Expected | Otherwise |
 |---|---|---|---|
 | Secret scanning | `gh api repos/<slug> --jq .security_and_analysis` | `secret_scanning` and `secret_scanning_push_protection` enabled | WARN |
-| Repository secrets | `gh api repos/<slug>/actions/secrets --jq .total_count` | 0 (OIDC only) | BLOCK if any name contains `AWS`, else WARN |
+| Repository secrets | `gh api repos/<slug>/actions/secrets --jq '.secrets[].name'` | exactly `ACCOUNT_ID` and `TF_STATE_BUCKET`: identifiers kept secret for log masking, not credentials (AWS access is OIDC only) | BLOCK if a name contains `AWS` or looks like a credential (`KEY`, `TOKEN`, `PASSWORD`, `SECRET`); WARN for any other extra or missing name |
+| Repository variables | `gh api repos/<slug>/actions/variables --jq '.variables[].name'` | only `AWS_REGION` | WARN: a variable prints unmasked in the public run log |
+| Environment secrets and variables | `gh api repos/<slug>/environments/<name>/secrets` and `.../variables`, for `prod` and `cleanup` | `total_count` 0 in each | WARN |
 | Default workflow token | `gh api repos/<slug>/actions/permissions/workflow` | `default_workflow_permissions` = `read`, `can_approve_pull_request_reviews` = false | WARN |
-| Allowed actions | `gh api repos/<slug>/actions/permissions` | `allowed_actions` = `selected` or `local_only`; `sha_pinning_required` = true from Phase 7 | INFO |
+| Allowed actions | `gh api repos/<slug>/actions/permissions` | `allowed_actions` = `selected` or `local_only`, and `sha_pinning_required` = true (both set on 2026-12-15) | WARN |
 | Fork pull request approval | `gh api repos/<slug>/actions/permissions/fork-pr-contributor-approval` | field `approval_policy` = `all_external_contributors` (`first_time_contributors` and `first_time_contributors_new_to_github` are weaker) | WARN |
 | Branch protection | `gh api repos/<slug>/branches/main/protection` and `gh api repos/<slug>/rulesets` (then `rulesets/<id>` for details) | pull request required on `main`, no force push, no deletion, in either of the two | WARN |
 | Ruleset bypass | `bypass_actors` in the ruleset details | empty | WARN |
@@ -134,6 +141,12 @@ Include its findings, honouring `.trivyignore` only where each entry has a justi
 | Environments | `gh api repos/<slug>/environments`, then `environments/<name>/deployment-branch-policies` | `prod` with a required reviewer, `cleanup` present, both limited to branch `main` | WARN |
 | Collaborators | `gh api repos/<slug>/collaborators --jq length` | 1 (the owner) | INFO; decides the solo-owner rule below |
 | Open secret scanning alerts | `gh api repos/<slug>/secret-scanning/alerts?state=open` | none | BLOCK |
+
+Check the variable values too, without printing any of them. A name this prints is WARN: that variable holds the account ID or the bucket name in clear text.
+
+```powershell
+(gh api repos/<slug>/actions/variables | Out-String | ConvertFrom-Json).variables | Where-Object { $_.value -match '\d{12}|-tfstate-' } | ForEach-Object { $_.name }
+```
 
 Accepted solo-owner trade-offs. While the repository has exactly one collaborator, report these as INFO, not WARN, because PLAN.md chose them on purpose (a single owner cannot review their own pull request, and is the only possible approver):
 
