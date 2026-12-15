@@ -41,7 +41,7 @@ Then:
    gh secret list --repo pdobesh/projekt41     # afterwards: ACCOUNT_ID and TF_STATE_BUCKET
    ```
 
-   Outputs live in the state. After a change to `outputs.tf`, run `terraform apply` again: it changes no resource, it only saves the new outputs.
+   Outputs live in the state. After a change to `outputs.tf`, run `terraform apply` again: it changes no resource, it only saves the new outputs. The outputs `account_id`, `state_bucket_name` and `role_arns` are sensitive: an apply and a plain `terraform output` show `<sensitive>`, and `terraform output -raw <name>` prints the value, for a pipe such as the ones above. The progress lines of a plan or an apply, such as `Refreshing state... [id=...]`, still show IDs that contain the bucket name or the account ID, so keep that output private.
 3. Copy `terraform.tfstate` somewhere safe outside the repository.
 
 ## What the roles can do

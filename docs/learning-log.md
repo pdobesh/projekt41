@@ -2,6 +2,14 @@
 
 Newest entry first. Each entry: what happened, why, what changed.
 
+## 2026-12-15: A local bootstrap apply printed the account ID
+
+**What happened.** In Phase 5 the owner re-applied `bootstrap/` for the AMI guardrail fix. At the end the apply printed its outputs, among them the account ID, the state bucket name and the role ARNs. Claude read that terminal panel to follow the steps, so the values entered the conversation. Nothing reached the repository or GitHub.
+
+**Why.** The outputs were not sensitive. The workflows keep both values out of the public run log (Phase 4, decision (b)), but every local apply and every plain `terraform output` printed them. A terminal can end up in a screenshot, a pasted log or an AI assistant's context.
+
+**What changed.** `account_id`, `state_bucket_name` and `role_arns` are sensitive outputs, so an apply and a plain `terraform output` show `<sensitive>`. `terraform output -raw <name>` still prints the value, so the pipes in `github_settings_commands` and the `init` command in `infra/README.md` keep working. A test checks the three outputs with `issensitive()`; it failed whenever one of them lost `sensitive`. This covers only the outputs. The progress lines of a plan or an apply, such as `Refreshing state... [id=...]`, still show IDs that contain the bucket name or the account ID, and Terraform 1.17 has no display option that hides them. So the terminal output of `bootstrap/` stays private.
+
 ## 2026-12-15: The first session was `Ready` 82 seconds after the start
 
 **What happened.** The first complete session ran `session.yml start`, steps 2 to 4 of `docs/access.md` in WSL, and `session.yml stop`. The node was `Ready` 82 seconds after the start was dispatched:
