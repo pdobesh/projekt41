@@ -105,7 +105,19 @@ WARN:
 - `user_data` that downloads and runs a script without a pinned version.
 - Hard-coded AWS account IDs or ARNs that should come from variables.
 
-If `trivy` is installed (`Get-Command trivy`), run `trivy config --severity HIGH,CRITICAL --exit-code 0 .` and include its findings, honouring `.trivyignore` only where each entry has a justification comment. If it is not installed, mark the Trivy scan as NOT CHECKED.
+Run the Trivy scan from the repository root, so that `.trivyignore` applies. Always pass `--tf-vars infra/trivy.tfvars`. Trivy evaluates `count`, and with `node_enabled = false` it skips the k3s instance: its IMDS and encryption checks would silently not run. Trivy is often installed in WSL, not on the Windows PATH:
+
+```powershell
+if (Get-Command trivy -ErrorAction SilentlyContinue) {
+    trivy config --quiet --severity HIGH,CRITICAL --exit-code 0 --skip-dirs '**/.terraform' --tf-vars infra/trivy.tfvars .
+} else {
+    # No double quotes inside $cmd: Windows PowerShell 5.1 mangles them in arguments to wsl.exe.
+    $cmd = 'trivy config --quiet --severity HIGH,CRITICAL --exit-code 0 --skip-dirs ''**/.terraform'' --tf-vars infra/trivy.tfvars .'
+    wsl.exe -d Ubuntu-24.04 --cd (Get-Location).Path -e bash -lc $cmd
+}
+```
+
+Include its findings, honouring `.trivyignore` only where each entry has a justification comment. Trivy may update its own cache in the user's home directory; that is not a write to the repository. If Trivy is found neither on Windows nor in WSL, or the scan fails (for example because `infra/trivy.tfvars` is missing), mark the Trivy scan as NOT CHECKED with the reason.
 
 ## D. GitHub repository settings (read-only `gh api`, slug from setup)
 

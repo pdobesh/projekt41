@@ -8,7 +8,7 @@ Newest entry first. Each entry: what happened, why, what changed.
 
 **Why it matters.** A green scan looked like proof that the node is hardened, while the checks for it never ran. The same would happen in the pipeline.
 
-**What changed.** Every scan passes `--tf-vars infra/trivy.tfvars`, which sets `node_enabled = true` for the scan only. With it, the broken copy fails with `AWS-0028` (IMDS) and `AWS-0131` (encryption), and the real code passes.
+**What changed.** Every scan passes `--tf-vars infra/trivy.tfvars`, which sets `node_enabled = true` for the scan only. With it, the broken copy fails with `AWS-0028` (IMDS) and `AWS-0131` (encryption), and the real code passes. The `public-repo-security` agent scans the same way. Until then it had looked for Trivy only on the Windows PATH, so it reported the scan as NOT CHECKED.
 
 ## 2026-12-13: OIDC `sub` claim uses numeric IDs for this repository
 
