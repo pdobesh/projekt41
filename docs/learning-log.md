@@ -6,9 +6,17 @@ Newest entry first. Each entry: what happened, why, what changed.
 
 **What happened.** In the Phase 6 checkpoint the reaper ended the node, and the drift check ran right after it. Its refresh-only plan printed "No changes" but exited with 2. `drift.yml` took exit code 2 as drift, as PLAN.md said, and opened issue #15 with a report that said nothing had changed.
 
-**Why.** For this lab, Terraform 1.17 counts a refresh-only plan as applyable although no object changed. A local plan as `claude-ro` showed the same: exit code 2, `applyable: true` and an empty `resource_drift` in `terraform show -json`. The two state snapshots inside the plan file were identical object by object. The local check before the merge used a `local_file` resource, which exits with 0 when nothing changed, so it could not show this.
+**Why.** Terraform 1.17 counts a refresh-only plan as applyable when the configuration has a data source, although no object changed. A local plan as `claude-ro` showed the same: exit code 2, `applyable: true` and an empty `resource_drift` in `terraform show -json`. The two state snapshots inside the plan file were identical object by object. Refreshed alone with `-target`, each of the ten managed resources exits with 0, and the data source `aws_ssm_parameter.ubuntu` alone exits with 2. Locally, a configuration with only a `local_file` exits with 0, and adding `data "local_file"` makes it exit with 2. The local check before the merge had no data source, so it could not show this.
 
 **What changed.** `drift.yml` counts the entries of `resource_drift` whose action is not `no-op`. It uses the exit code only to stop on an error. The step tests now cover a plan that exits with 2 without drift. They also run the steps with `bash -e`, as GitHub runs a step without an explicit shell. Before, they ran with `pipefail`, which GitHub adds only for an explicit `shell: bash`. Every step with a pipe sets `pipefail` itself, and a test checks that.
+
+## 2026-12-15: A second start held the queue, and the reaper run was replaced
+
+**What happened.** In the Phase 6 checkpoint `session.yml start` was dispatched twice, 16 s apart. The first run created the node, and the second waited for its approval in `prod`. The manual reaper run queued behind it. Four minutes later a drift run joined the queue, and GitHub cancelled the waiting reaper run. The node kept running.
+
+**Why.** A run that waits for an environment approval holds its concurrency group, and a group keeps only its newest waiting run (PLAN.md, Phase 4). Each click on **Run workflow** starts a run of its own.
+
+**What changed.** With the owner's yes, Claude cancelled the waiting drift run first and the second `start` after it. In the other order the drift run would have started at once, with the node on. The reaper then ran alone and ended the node. PLAN.md, section 10, issue 18 and a troubleshooting row in `docs/access.md` describe the case. The nightly reaper can be replaced the same way, so it is a safety net, not a way to stop the node.
 
 ## 2026-12-15: A local bootstrap apply printed the account ID
 

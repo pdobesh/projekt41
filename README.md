@@ -14,7 +14,8 @@ The full plan, phases, decisions and acceptance checks are in [PLAN.md](PLAN.md)
 | 3. Terraform modules, environment, tests | done 2026-12-15: tests, Trivy and a local plan pass |
 | 4. Pipeline and first apply | done 2026-12-15: plan comment, approval in `prod`, apply of the saved plan |
 | 5. Session on/off and SSM access | done 2026-12-15: one start/stop cycle; the node was `Ready` 82 s after the start |
-| 6 to 7 | not started |
+| 6. Reaper and drift | done 2026-12-15: the reaper ended a running node; drift found a tag added by hand and opened an issue |
+| 7. Hardening, documentation, acceptance | not started |
 
 ## Layout
 
