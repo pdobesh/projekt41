@@ -80,10 +80,10 @@ The AI never does these. Tick them off before Phase 2.
 - [x] GitHub account keeps its email private and blocks command-line pushes that expose it (2026-12-13).
 - [x] Ruleset `main-protection` on the default branch (2026-12-13): pull request required with 0 approvals (a solo owner cannot approve their own pull request), merge method rebase only, no force push, no deletion, no bypass. Direct pushes to `main` are rejected.
 - [ ] Add the required status check `terraform / plan` to the ruleset after its first green run in Phase 4. Requiring a check that does not exist yet would block every merge.
-- [x] Environments (2026-12-13): `prod` with required reviewer `pdobesh`, self-review allowed, wait timer 0; `cleanup` with no reviewers (the reaper runs unattended). Both accept deployments only from branch `main`, so no other branch can get a token for `gha-apply` or `gha-cleanup`.
+- [x] Environments (2026-12-13): `prod` with required reviewer `pdobesh`, self-review allowed, wait timer 0; `cleanup` with no reviewers (the reaper runs unattended). Both accept deployments only from branch `main`, so no other branch can get a token for `gha-apply` or `gha-cleanup`. Since 2026-12-15 admins cannot bypass the rules of `prod`; `cleanup` still lets them.
 - [x] Fork pull requests from all external contributors need approval before workflows run (2026-12-13).
 - [x] Default `GITHUB_TOKEN` permissions are read-only and Actions cannot approve pull requests (GitHub default, checked 2026-12-13).
-- [ ] Allowed actions: restrict to GitHub-owned and selected verified actions (currently `all`); turn on SHA pinning in Phase 7.
+- [x] Allowed actions (2026-12-15): GitHub-owned actions plus `hashicorp/setup-terraform` and `aws-actions/configure-aws-credentials`. Actions from other verified creators are not allowed. Every action must be pinned to a full-length commit SHA; a workflow that pins an action to a tag fails to run.
 
 ### Local tools
 - [ ] Terraform (pinned version), AWS CLI v2, Session Manager plugin, kubectl, `gh`, optionally `trivy` and `tflint`.
@@ -284,7 +284,7 @@ Notes
 | `reaper.yml` | nightly + manual | `cleanup` | `gha-cleanup` | `node_enabled = false`, unattended. |
 | `drift.yml` | weekly + manual | none | `gha-plan` | `plan -refresh-only -detailed-exitcode`; opens/updates a `drift` issue. |
 
-Common to all: `permissions` declared per job (default none), `id-token: write` only where a role is assumed, `concurrency: terraform-lab`, actions pinned to a major tag now and to a commit SHA in Phase 7, `TF_IN_AUTOMATION=1`, `TF_INPUT=0`.
+Common to all: `permissions` declared per job (default none), `id-token: write` only where a role is assumed, `concurrency: terraform-lab`, every action pinned to a full-length commit SHA with its version in a comment (the repository requires SHA pinning since 2026-12-15, so a tag pin fails), `TF_IN_AUTOMATION=1`, `TF_INPUT=0`.
 
 ---
 
