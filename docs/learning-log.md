@@ -2,6 +2,22 @@
 
 Newest entry first. Each entry: what happened, why, what changed.
 
+## 2026-12-15: The first session was `Ready` 82 seconds after the start
+
+**What happened.** The first complete session ran `session.yml start`, steps 2 to 4 of `docs/access.md` in WSL, and `session.yml stop`. The node was `Ready` 82 seconds after the start was dispatched:
+
+| Stretch | Seconds |
+|---|---|
+| Dispatch until the job started, the approval in `prod` included | 25 |
+| Job start until the instance launched (setup, `init`, `apply`) | 30 |
+| Launch until k3s reported `Ready` | 27 |
+
+SSM listed the node within 18 seconds of the launch. The stop's apply took 30 seconds. The node ran for about 26 minutes.
+
+**Why it matters.** PLAN.md expected about three minutes for a fresh install. Each session gets a new node, and that costs less than half a minute after the launch. So the node can be off between sessions, as the `count = 0|1` design intends: switching it on is cheap.
+
+**What changed.** `docs/access.md` now gives the measured times; its commands needed no change. In steps 2 to 4 the kubeconfig came through `AWS-StartNonInteractiveCommand` with `base64`, and `kubectl` reached the API through the port forwarding, as written. Step 1 was checked with `claude-ro` this time, not by the owner.
+
 ## 2026-12-15: Canonical's Ubuntu AMI reports `ec2:Owner = amazon`
 
 **What happened.** The first `session.yml start` ([run 49574297846](https://github.com/pdobesh/projekt41/actions/runs/49574297846)) planned exactly one instance. `RunInstances` then failed with an explicit Deny on the image `ami-0c493332ee719c860`. The decoded authorization message named the guardrail `DenyAmisFromOtherOwners`, which allowed only `ec2:Owner = 099720109477`, Canonical's owner ID. In the request context, `ec2:Owner` was `amazon`; Canonical's ID appeared only as the image's account.
