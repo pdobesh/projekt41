@@ -59,7 +59,7 @@ aws ssm describe-instance-information \
   --query 'InstanceInformationList[].[InstanceId,PingStatus,PlatformName]' --output text
 ```
 
-Expected: the instance ID, `Online` and `Ubuntu`. The agent registers a minute or two after the launch; while the list is empty, wait and ask again. Filter by the tag `Project = lab`: the account may run instances of other projects.
+Expected: the instance ID, `Online` and `Ubuntu`. In the first session SSM listed the node within 18 seconds of the launch, and k3s was `Ready` 27 seconds after the launch. While the list is empty, wait and ask again. Filter by the tag `Project = lab`: the account may run instances of other projects.
 
 ## 2. Fetch the kubeconfig, once per session
 

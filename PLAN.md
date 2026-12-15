@@ -3,7 +3,7 @@
 Terraform-managed AWS base + GitHub Actions pipeline that authenticates with OIDC (no AWS keys anywhere),
 plans on pull requests, applies only after approval, and runs one k3s node that can be switched on and off.
 
-Status: Phase 2 (bootstrap) applied on 2026-12-14; its checkpoint passed on 2026-12-15. Phase 3 (infra code, tests, local plan) passed its checkpoint on 2026-12-15. Phase 4 (pipeline and first apply) passed its checkpoint on 2026-12-15. Phase 5 is next. Working folder: `C:\pokusy\projekt41`.
+Status: Phase 2 (bootstrap) applied on 2026-12-14; its checkpoint passed on 2026-12-15. Phase 3 (infra code, tests, local plan) passed its checkpoint on 2026-12-15. Phase 4 (pipeline and first apply) passed its checkpoint on 2026-12-15. Phase 5 (session on/off and SSM access) passed its checkpoint on 2026-12-15. Phase 6 is next. Working folder: `C:\pokusy\projekt41`.
 
 Repository: https://github.com/pdobesh/projekt41 (public, created 2026-12-13 14:35 UTC, default branch `main`).
 
@@ -86,7 +86,7 @@ The AI never does these. Tick them off before Phase 2.
 - [x] Allowed actions (2026-12-15): GitHub-owned actions plus `hashicorp/setup-terraform` and `aws-actions/configure-aws-credentials`. Actions from other verified creators are not allowed. Every action must be pinned to a full-length commit SHA; a workflow that pins an action to a tag fails to run.
 
 ### Local tools
-- [ ] Terraform (pinned version), AWS CLI v2, Session Manager plugin, kubectl, `gh`, optionally `trivy` and `tflint`.
+- [x] Terraform (pinned version), AWS CLI v2, Session Manager plugin, kubectl, `gh`, optionally `trivy` and `tflint`. *Checked 2026-12-15 in WSL (`Ubuntu-24.04`), where the owner works: Terraform 1.17.1 (CI installs the pin 1.17.3 from `.terraform-version`; `required_version` accepts both), AWS CLI 2.39.6, Session Manager plugin 1.2.896.0, kubectl v1.37.3, `gh` and Trivy 0.76.1; no tflint. Windows has Terraform 1.17.0, the AWS CLI and `gh`, but neither the plugin nor kubectl.*
 
 ---
 
@@ -295,6 +295,42 @@ Steps:
 
 **Checkpoint:** acceptance checks 2 and 5 pass (SSM lists the node, `kubectl get nodes` Ready through SSM, no running instance after stop). Note the real wall-clock time from `start` to `Ready` in the learning log.
 
+**Checkpoint passed on 2026-12-15.**
+- [x] Pull request 11 added `session.yml` and `docs/access.md`. It was merged as 10ade1b with a noreply author and committer, and started no workflow run.
+- [x] The first `start` ([run 49574297846](https://github.com/pdobesh/projekt41/actions/runs/49574297846)) planned exactly the instance, and its `RunInstances` was explicitly denied by the guardrail `DenyAmisFromOtherOwners` on the Ubuntu AMI. The owner decoded the authorization message with `tf-admin`: for Canonical's AMIs `ec2:Owner` is `amazon`, not Canonical's ID (`docs/learning-log.md`). Nothing was created.
+  - The fix allows `amazon` next to Canonical's ID in `allowed_ami_owners`. Marketplace AMIs and other accounts stay denied, and `bootstrap/README.md` lists the accepted risk.
+  - The 12 bootstrap tests passed. The owner re-applied `bootstrap/` from WSL: 1 changed, the policy `gha-apply/guardrails`.
+- [x] The second `start` ([run 49579349009](https://github.com/pdobesh/projekt41/actions/runs/49579349009)) created the node. Checked with `claude-ro`:
+  - `m7i-flex.large` with IMDSv2 required and hop limit 1;
+  - an encrypted gp3 root volume of 30 GiB at 3000 IOPS and 125 MiB/s;
+  - the instance profile `lab-node` and the tag `Project = lab`.
+
+  CloudTrail lists 40 calls of the run and no denied one. `gha-apply` needed nothing beyond the fixed guardrail.
+- [x] Acceptance check 2. SSM listed the node as `Online` (Ubuntu 24.04, agent 3.3.4793.0), checked with `claude-ro` in place of step 1 of `docs/access.md`. The owner then ran steps 2 to 4 in WSL, as written:
+  - `cloud-init status --wait` returned `status: done`;
+  - the kubeconfig arrived with the server `https://127.0.0.1:6443`;
+  - through the port forwarding of 6443, `kubectl get nodes` showed the node `Ready`, `v1.37.3+k3s1`.
+- [x] Time from `start` to `Ready`, in UTC:
+
+  | Event | Time |
+  |---|---|
+  | `start` dispatched | 15:42:05 |
+  | Approved; the job started | 15:42:30 |
+  | Instance launched | 15:43:00 |
+  | SSM lists the node as `Online` | by 15:43:18 |
+  | Node `Ready` (the condition's `lastTransitionTime`) | 15:43:27 |
+
+  That is 82 s from the dispatch, 57 s from the approval and 27 s from the launch. The plan expected about three minutes.
+- [x] The `stop` ([run 49584978297](https://github.com/pdobesh/projekt41/actions/runs/49584978297)) destroyed the instance in 30 s. Its only write call in CloudTrail is `TerminateInstances`, and no call was denied. The node ran for about 26 minutes, under 0.05 USD.
+- [x] Acceptance check 5, checked with `claude-ro` right after the stop:
+  - no instance tagged `Project = lab` in any state but `terminated`;
+  - no volume with that tag;
+  - SSM no longer lists the node;
+  - the state bucket holds only the state, no lock file.
+
+  The account also runs an instance of another project, so the check now filters by the tag (section 8).
+- [x] Public outputs. The three run logs were searched for the real account ID and bucket name without printing them. Neither appears; GitHub masked them as `***`. The job summaries passed the redaction step, which fails if either value is left.
+
 ### Phase 6 — Reaper and drift
 `reaper.yml`: `schedule: cron '0 23 * * *'` (UTC, i.e. midnight/1 am Prague) + `workflow_dispatch`, `environment: cleanup`, `concurrency: terraform-lab`, assume `gha-cleanup`, `terraform apply -var-file=lab.tfvars -var=node_enabled=false -auto-approve`. When the node is already off this is a no-op. If anything else drifted, the apply fails loudly because the role cannot create — that is intended; fix through a PR.
 
@@ -358,10 +394,10 @@ Two hours a day ≈ 0.22 USD/day ≈ 6–7 USD/month. A node forgotten for a mon
 ## 8. Acceptance checklist (from the brief)
 
 - [x] A pull request shows the plan as a comment; the merge waits for approval; the apply succeeds. *Passed 2026-12-15 (Phase 4): the apply after the merge waited for approval in `prod`.*
-- [ ] `aws ssm describe-instance-information` lists the node; `kubectl get nodes` shows `Ready` through SSM port forwarding.
+- [x] `aws ssm describe-instance-information` lists the node; `kubectl get nodes` shows `Ready` through SSM port forwarding. *Passed 2026-12-15 (Phase 5).*
 - [ ] `git grep -nE "AKIA|aws_secret_access_key"` finds nothing; the repository has no AWS credentials in GitHub Secrets (the list holds only `ACCOUNT_ID` and `TF_STATE_BUCKET`, which are not credentials; Phase 4).
 - [ ] `terraform test` passes with at least three assertions.
-- [ ] After `session.yml stop`, `aws ec2 describe-instances --filters Name=instance-state-name,Values=running` returns no instance.
+- [x] After `session.yml stop`, `aws ec2 describe-instances --filters Name=tag:Project,Values=lab Name=instance-state-name,Values=running` returns no instance. *Passed 2026-12-15 (Phase 5). The tag filter was added then, because the same account also runs another project's instance.*
 - [ ] `docs/adr/0001-k3s-not-eks.md` and `docs/adr/0002-oidc-roles.md` exist; `docs/learning-log.md` has the OIDC `sub` entry.
 
 Additional checks worth doing
@@ -402,6 +438,7 @@ Answers are deliberately not written here.
 | 13 | Two workflows running at once (e.g. reaper during a session apply). | `concurrency: terraform-lab` in every workflow plus the S3 lock file. |
 | 14 | `gha-apply` drifting towards `AdministratorAccess` during debugging. | Add actions one `AccessDenied` at a time; the single broad statement (`ec2:*` in-region) is documented. |
 | 15 | Trivy evaluates `count`: with `node_enabled = false` it never checks the instance and still passes. | Every scan passes `--tf-vars infra/trivy.tfvars` (`node_enabled = true`). Found in Phase 3 with a deliberately broken copy. |
+| 16 | A condition key holds a different value than the API shows. For Canonical's Ubuntu AMIs, `describe-images` gives the owner ID `099720109477`, but `ec2:Owner` is `amazon`. Plan-mode tests check only the policy text. | Only a real call proves a guardrail. Decode the authorization message of a denied call with `tf-admin` (`sts:DecodeAuthorizationMessage`; `claude-ro` may not). Found in Phase 5. |
 
 ---
 
