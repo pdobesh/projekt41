@@ -285,6 +285,14 @@ Steps:
 4. `KUBECONFIG=~/.kube/lab-k3s.yaml kubectl get nodes` → `Ready`.
 5. Stop with `session.yml stop`. A new session gets a **new instance ID**; the kubeconfig's CA changes too, so step 2 repeats every session.
 
+**Implementation (2026-12-15).** What differs from the list above, and why:
+- **The owner approves an action, not a plan.** The job applies with `-auto-approve` once the owner approves it in `prod`; unlike `terraform.yml`, there is no saved plan. The run name, `session: start` or `session: stop`, shows on the approval page what is approved, and the plan is in the run log. Like every apply, it also brings anything else in `infra/` back to the code on `main`, without a separate review.
+- **Only from `main`.** `prod` accepts deployments only from `main`, and the job's condition `github.ref == 'refs/heads/main'` keeps that rule in the repository too. The input reaches the shell only through `env:`; anything other than `start` or `stop` fails.
+- **Instance ID.** Terraform keeps no null output in the state, so while the node is off `instance_id` is missing (checked with Terraform 1.17.1), and `terraform output -raw` fails on a missing output once the state holds any other output. The workflow reads `terraform output -json` with `jq`. It fails if `start` leaves no instance in the state or `stop` leaves one.
+- **Job summary.** It goes through the same redaction as in `terraform.yml`. It is written after a failure too, and then says that a node may still be running, because a failed `stop` leaves it on.
+- **Kubeconfig without the clipboard.** `docs/access.md` fetches it through the session document `AWS-StartNonInteractiveCommand` (no pseudo terminal) with `sudo base64`, and decodes it straight into `~/.kube/lab-k3s.yaml`, readable by the owner only. Copying it out of an interactive shell would pass the cluster's admin key through the clipboard, which Windows can keep in its history, and through the terminal's scrollback. `cloud-init status --wait` before it waits for the k3s install. `.gitignore` covers `*k3s.yaml`, which includes that file name.
+- kubectl is pinned to v1.37.3, the Kubernetes version of k3s `v1.37.3+k3s1`.
+
 **Checkpoint:** acceptance checks 2 and 5 pass (SSM lists the node, `kubectl get nodes` Ready through SSM, no running instance after stop). Note the real wall-clock time from `start` to `Ready` in the learning log.
 
 ### Phase 6 — Reaper and drift

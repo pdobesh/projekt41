@@ -1,0 +1,175 @@
+name: session
+
+# Phase 5 of PLAN.md: switch the k3s node on or off by hand. "start" applies infra/envs/lab
+# with node_enabled = true, which creates a fresh node; "stop" applies node_enabled = false,
+# which terminates it. The owner approves every run in the environment prod. How to reach
+# the node: docs/access.md.
+#
+# The node costs about 0.11 USD an hour while it runs: stop it the same day. Every apply
+# from main (terraform.yml) also sets node_enabled = false, so a merge that touches infra/
+# ends a running session once its apply is approved (PLAN.md, section 10, issue 7).
+#
+# Public outputs (PLAN.md, Phase 4, decision (b)). The account ID and the state bucket name
+# are the repository secrets ACCOUNT_ID and TF_STATE_BUCKET, which GitHub masks in the run
+# log. The job summary is not masked, so it goes through the same redaction as in
+# terraform.yml.
+#
+# The repository requires every action to be pinned to a full commit SHA.
+
+# The approval page shows the run name, so the owner sees what they approve.
+run-name: "session: ${{ inputs.action }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: start creates the node, stop terminates it
+        type: choice
+        required: true
+        options:
+          - start
+          - stop
+
+permissions: {}
+
+# The same group as terraform.yml: one run at a time on the state, never cancelled.
+concurrency:
+  group: terraform-lab
+  cancel-in-progress: false
+
+env:
+  TF_IN_AUTOMATION: "1"
+  TF_INPUT: "0"
+
+jobs:
+  apply:
+    name: apply
+    # prod accepts deployments only from main; the condition keeps that rule in the
+    # repository as well.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The approval gate: the job waits here until the owner approves.
+    environment: prod
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: infra/envs/lab
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The input reaches the shell only through env, never as an expression inside run.
+      - name: Choose node_enabled
+        id: choice
+        env:
+          ACTION: ${{ inputs.action }}
+        run: |
+          case "${ACTION}" in
+            start) enabled=true ;;
+            stop) enabled=false ;;
+            *) echo "Unknown action: ${ACTION}" >&2; exit 1 ;;
+          esac
+          echo "node_enabled=${enabled}" >> "${GITHUB_OUTPUT}"
+
+      - name: Read the Terraform version
+        id: terraform-version
+        run: echo "version=$(tr -d '[:space:]' < "${GITHUB_WORKSPACE}/.terraform-version")" >> "${GITHUB_OUTPUT}"
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ steps.terraform-version.outputs.version }}
+          terraform_wrapper: false
+
+      # gha-apply trusts only environment:prod. The session name carries the run ID, so
+      # CloudTrail shows which run made a call.
+      - name: Assume gha-apply
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.ACCOUNT_ID }}:role/gha-apply
+          role-session-name: session-${{ github.run_id }}
+          aws-region: ${{ vars.AWS_REGION }}
+          allowed-account-ids: ${{ secrets.ACCOUNT_ID }}
+          mask-aws-account-id: true
+
+      # Partial backend configuration: the bucket name is not in backend.tf (PLAN.md, Phase 3).
+      - name: Init
+        env:
+          TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+        run: terraform init -backend-config="bucket=${TF_STATE_BUCKET}"
+
+      # No saved plan: the owner approves the action, start or stop, not a plan. The plan is
+      # in the run log. Like every apply, it also brings anything else back to the code on
+      # main.
+      - name: Apply
+        id: apply
+        env:
+          NODE_ENABLED: ${{ steps.choice.outputs.node_enabled }}
+        run: |
+          set -euo pipefail
+          terraform apply -no-color -auto-approve -var-file=lab.tfvars -var="node_enabled=${NODE_ENABLED}" | tee apply.log
+
+      # Terraform keeps no null output in the state, so while the node is off instance_id is
+      # missing. Read all outputs as JSON: -raw fails on a missing output as soon as the
+      # state holds any other output.
+      - name: Read the instance ID
+        id: node
+        env:
+          NODE_ENABLED: ${{ steps.choice.outputs.node_enabled }}
+        run: |
+          set -euo pipefail
+          id=$(terraform output -json | jq -r '.instance_id.value // empty')
+          if [ "${NODE_ENABLED}" = "true" ] && [ -z "${id}" ]; then
+            echo "The apply finished, but the state has no instance." >&2
+            exit 1
+          fi
+          if [ "${NODE_ENABLED}" = "false" ] && [ -n "${id}" ]; then
+            echo "The apply finished, but the state still has the instance ${id}." >&2
+            exit 1
+          fi
+          echo "instance_id=${id}" >> "${GITHUB_OUTPUT}"
+
+      # The shared redaction (PLAN.md, Phase 4): masking covers only the run log, not the job
+      # summary. If either value is still in the text after the replacement, the step fails
+      # and writes nothing. It runs after a failure too, because a failed stop leaves the
+      # node running.
+      - name: Write the redacted summary
+        if: always() && steps.choice.outcome == 'success'
+        env:
+          ACCOUNT_ID: ${{ secrets.ACCOUNT_ID }}
+          TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+          ACTION: ${{ inputs.action }}
+          RESULT: ${{ steps.node.outcome }}
+          INSTANCE_ID: ${{ steps.node.outputs.instance_id }}
+        run: |
+          set -euo pipefail
+          : "${ACCOUNT_ID:?secret ACCOUNT_ID is not set}" "${TF_STATE_BUCKET:?secret TF_STATE_BUCKET is not set}"
+          {
+            echo "### Session: ${ACTION}"
+            echo
+            if [ "${RESULT}" != "success" ]; then
+              echo "The run failed; the run log shows why. A node may still be running and costing money: look for an instance tagged \`Project = lab\` and run \`stop\` again."
+            else
+              grep -m 1 '^Apply complete!' apply.log || true
+              echo
+              if [ -n "${INSTANCE_ID}" ]; then
+                echo "Node: \`${INSTANCE_ID}\`. SSM lists it a few minutes after the launch; then follow \`docs/access.md\`. Stop it the same day: run this workflow with \`stop\`."
+              else
+                echo "No node: nothing is running."
+              fi
+            fi
+          } > summary.md
+          text=$(cat summary.md)
+          text=${text//"${ACCOUNT_ID}"/<account-id>}
+          text=${text//"${TF_STATE_BUCKET}"/<state-bucket>}
+          printf '%s\n' "${text}" > summary.md
+          if grep -qF -e "${ACCOUNT_ID}" -e "${TF_STATE_BUCKET}" summary.md; then
+            echo "Redaction failed; nothing is written." >&2
+            exit 1
+          fi
+          cat summary.md >> "${GITHUB_STEP_SUMMARY}"

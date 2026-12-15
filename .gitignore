@@ -18,9 +18,10 @@ override.tf.json
 bootstrap/terraform.tfvars
 bootstrap/*.auto.tfvars
 
-# Cluster access: the kubeconfig is never committed
+# Cluster access: the kubeconfig is never committed. docs/access.md saves it outside the
+# repository as ~/.kube/lab-k3s.yaml; *k3s.yaml covers that name and k3s.yaml.
 kubeconfig*
-k3s.yaml
+*k3s.yaml
 *.kubeconfig
 
 # Keys and certificates
