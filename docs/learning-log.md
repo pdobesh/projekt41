@@ -2,6 +2,14 @@
 
 Newest entry first. Each entry: what happened, why, what changed.
 
+## 2026-12-15: The first drift run reported drift that was not there
+
+**What happened.** In the Phase 6 checkpoint the reaper ended the node, and the drift check ran right after it. Its refresh-only plan printed "No changes" but exited with 2. `drift.yml` took exit code 2 as drift, as PLAN.md said, and opened issue #15 with a report that said nothing had changed.
+
+**Why.** For this lab, Terraform 1.17 counts a refresh-only plan as applyable although no object changed. A local plan as `claude-ro` showed the same: exit code 2, `applyable: true` and an empty `resource_drift` in `terraform show -json`. The two state snapshots inside the plan file were identical object by object. The local check before the merge used a `local_file` resource, which exits with 0 when nothing changed, so it could not show this.
+
+**What changed.** `drift.yml` counts the entries of `resource_drift` whose action is not `no-op`. It uses the exit code only to stop on an error. The step tests now cover a plan that exits with 2 without drift. They also run the steps with `bash -e`, as GitHub runs a step without an explicit shell. Before, they ran with `pipefail`, which GitHub adds only for an explicit `shell: bash`. Every step with a pipe sets `pipefail` itself, and a test checks that.
+
 ## 2026-12-15: A local bootstrap apply printed the account ID
 
 **What happened.** In Phase 5 the owner re-applied `bootstrap/` for the AMI guardrail fix. At the end the apply printed its outputs, among them the account ID, the state bucket name and the role ARNs. Claude read that terminal panel to follow the steps, so the values entered the conversation. Nothing reached the repository or GitHub.
