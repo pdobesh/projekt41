@@ -3,7 +3,7 @@
 Terraform-managed AWS base + GitHub Actions pipeline that authenticates with OIDC (no AWS keys anywhere),
 plans on pull requests, applies only after approval, and runs one k3s node that can be switched on and off.
 
-Status: Phase 2 (bootstrap) applied on 2026-12-14; its checkpoint passed on 2026-12-15. Phase 3 is next. Working folder: `C:\pokusy\projekt41`.
+Status: Phase 2 (bootstrap) applied on 2026-12-14; its checkpoint passed on 2026-12-15. Phase 3 (infra code, tests, local plan) passed its checkpoint on 2026-12-15. Phase 4 is next. Working folder: `C:\pokusy\projekt41`.
 
 Repository: https://github.com/pdobesh/projekt41 (public, created 2026-12-13 14:35 UTC, default branch `main`).
 
@@ -107,6 +107,8 @@ The AI never does these. Tick them off before Phase 2.
 │   ├── role_plan.tf  role_apply.tf  role_cleanup.tf
 │   └── budgets.tf
 ├── infra/
+│   ├── README.md            # what the code must respect; how to run the checks locally
+│   ├── trivy.tfvars         # node_enabled = true, for the Trivy scan only
 │   ├── modules/
 │   │   ├── network/         # VPC, public subnet, IGW, route table, SG (ingress = [])
 │   │   │   └── tests/network.tftest.hcl
@@ -114,8 +116,8 @@ The AI never does these. Tick them off before Phase 2.
 │   │       ├── user_data.sh.tftpl
 │   │       └── tests/k3s_node.tftest.hcl
 │   └── envs/lab/
-│       ├── backend.tf       # s3 backend, use_lockfile = true
-│       ├── main.tf  variables.tf  outputs.tf  (output: instance_id)
+│       ├── backend.tf       # s3 backend, use_lockfile = true; bucket passed at init
+│       ├── versions.tf  main.tf  variables.tf  outputs.tf  (output: instance_id)
 │       └── lab.tfvars
 ├── docs/
 │   ├── access.md            # SSM port forwarding to 6443, kubeconfig handling
@@ -212,16 +214,34 @@ Files in `bootstrap/`:
 
 **Checkpoint:** locally with `tf-admin` (or `claude-ro` with `-lock=false`, since a read-only user cannot write the lock file): `terraform fmt -check`, `validate`, `test` (≥ 3 assertions pass), `trivy config infra` (HIGH/CRITICAL clean or justified in `.trivyignore`), `terraform plan -var-file=lab.tfvars` shows VPC + networking + IAM, **zero instances**. Do **not** apply locally — the first apply goes through the pipeline so the role permissions get tested.
 
+**Implementation (2026-12-15).** What differs from the list above, and why:
+- **Partial backend configuration.** `backend.tf` has no `bucket`: the bucket name is never committed. `terraform init` gets it with `-backend-config="bucket=..."`, in CI from `vars.TF_STATE_BUCKET` (Phase 4) and locally from the same repository variable through `gh variable get TF_STATE_BUCKET` (commands in `infra/README.md`). Later `init` runs reuse it from `.terraform/`, which is gitignored. `.gitignore` also covers `*.tfbackend`, so a settings file holding the name cannot be committed by mistake.
+- **Tags on each resource, no provider `default_tags`.** In a plan with a mocked provider `tags_all` stays unknown, so only explicit `tags` can be tested. The k3s-node module rejects tags without `Project`, because the reaper can terminate only tagged instances. The root volume gets the same tags through `volume_tags`.
+- **k3s `v1.37.3+k3s1`**, the stable channel on 2026-12-15, pinned in `lab.tfvars` only (the module variable has no default, so a bump is one line). The installer comes from the same release tag (`raw.githubusercontent.com/k3s-io/k3s/<tag>/install.sh`) instead of `get.k3s.io`, which always serves the newest script; it checks the binary against the release's sha256 file. `user_data` runs under `bash` with `set -euo pipefail`, so a failed download fails cloud-init visibly. `--write-kubeconfig-mode 0644` is left out: the kubeconfig stays readable by root only, and Phase 5 reads it with `sudo` anyway.
+- `lifecycle { ignore_changes = [ami] }`: a newer Ubuntu AMI is used from the next session on and never replaces a running node.
+- The network module's `subnet_id` output depends on the default route and its association, so the node cannot boot, and run its one-time k3s install, before the subnet reaches the internet.
+- Variable `name_prefix` (default `lab`, may not start with `gha`), like `infra_name_prefix` in `bootstrap/`; the role and instance profile are `<prefix>-node`, so `lab-node`.
+- Lock files are committed in `envs/lab` and in both module directories, because the tests run there as root modules. AWS provider 6.75.0, the same as `bootstrap/`. They hold `zh:` hashes for all platforms and an `h1:` hash for Windows only; the first `init` on Linux (CI) checks the package against `zh:` and adds its own `h1:` hash.
+- **Trivy evaluates `count`.** With `node_enabled = false` the instance does not exist for Trivy, so its IMDS and encryption checks silently do not run: a copy with IMDSv1 and an unencrypted root volume passed with exit code 0. Every scan therefore passes `--tf-vars infra/trivy.tfvars`, which only sets `node_enabled = true`. `.trivyignore` accepts three findings in `infra/`, each with its reason: `AWS-0104` (all egress), `AWS-0164` (public IP on launch) and `AWS-0178` (no flow logs, MEDIUM). A scan of the whole repository also reports `AWS-0132` (HIGH) for the bootstrap state bucket, which uses SSE-S3 by the Phase 2 decision; it is accepted with its reason as well. Trivy 0.76 names the findings `AWS-xxxx`, not `AVD-AWS-xxxx`.
+
+**Checkpoint passed on 2026-12-15**, locally with Terraform 1.17.0 (Windows) and Trivy 0.76.1 (WSL). `.terraform-version` pins 1.17.3, which is not installed locally.
+- [x] `terraform fmt -check -recursive infra`: clean.
+- [x] `terraform validate` in `envs/lab` and in both modules: valid.
+- [x] `terraform test`: 5 runs in `network`, 8 in `k3s-node`, all pass: 29 assertions and 5 rejected inputs. A deliberately broken copy (IMDSv1, hop limit 2, unencrypted gp2, servicelb enabled, an SSH rule from `0.0.0.0/0`) failed exactly the matching assertions.
+- [x] `trivy config --severity HIGH,CRITICAL --exit-code 1 --tf-vars infra/trivy.tfvars infra`: exit code 0. Also clean at all severities with the three accepted findings, and the whole repository (`.` instead of `infra`) is clean at HIGH and CRITICAL.
+- [x] `terraform plan -var-file=lab.tfvars -lock=false` as `claude-ro`: 10 to add (VPC, subnet, internet gateway, route table, route, association, security group; role, policy attachment, instance profile), **no instance**. A second plan with `-var=node_enabled=true` added exactly one instance with the settings above (11 to add), so the real provider accepts the instance definition, not only the mock. Nothing was applied.
+
 ### Phase 4 — PR pipeline and first apply
 `terraform.yml`:
 - Triggers: `pull_request` (paths `infra/**`, `.github/workflows/terraform.yml`) and `push` to `main` (same paths). `concurrency: terraform-lab` (no cancel) so two runs never race on the state.
-- Job `check` (no AWS): `setup-terraform` with `terraform_wrapper: false`, `fmt -check -recursive`, `init -backend=false`, `validate`, `terraform test` in both module dirs, Trivy config scan (`exit-code: 1`, `severity: HIGH,CRITICAL`, `trivyignores: .trivyignore`).
-- Job `plan` (needs `check`): `permissions: id-token: write, contents: read, pull-requests: write`; `aws-actions/configure-aws-credentials` with `role-to-assume: ${{ vars.ROLE_PLAN_ARN }}`; `terraform init`; `terraform plan -var-file=lab.tfvars -out=tfplan -no-color -detailed-exitcode`; on PR post `terraform show -no-color tfplan` as a sticky comment (truncate to 60 000 chars, link to the run); write the same into `$GITHUB_STEP_SUMMARY`; on `main` upload `tfplan` as an artifact (retention 1 day).
-- Job `apply` (only on `main`, needs `plan`, `environment: prod`): assume `ROLE_APPLY_ARN`, `terraform init`, download `tfplan`, `terraform apply tfplan`. The environment gate pauses here until the owner approves.
+- Job `check` (no AWS): `setup-terraform` with `terraform_wrapper: false`, `fmt -check -recursive`, `init -backend=false`, `validate`, `terraform test` in both module dirs, Trivy config scan (`exit-code: 1`, `severity: HIGH,CRITICAL`, `trivyignores: .trivyignore`, `--tf-vars infra/trivy.tfvars`, see Phase 3). The allowed actions (section 2) do not include `aquasecurity/*`: either install a pinned Trivy release and check its checksum, or the owner extends the allow-list.
+- Job `plan` (needs `check`): `permissions: id-token: write, contents: read, pull-requests: write`; `aws-actions/configure-aws-credentials` with `role-to-assume: ${{ vars.ROLE_PLAN_ARN }}`; `terraform init -backend-config="bucket=$TF_STATE_BUCKET"` (partial backend configuration, Phase 3); `terraform plan -var-file=lab.tfvars -out=tfplan -no-color -detailed-exitcode`; on PR post `terraform show -no-color tfplan` as a sticky comment (truncate to 60 000 chars, link to the run); write the same into `$GITHUB_STEP_SUMMARY`; on `main` upload `tfplan` as an artifact (retention 1 day).
+- Job `apply` (only on `main`, needs `plan`, `environment: prod`): assume `ROLE_APPLY_ARN`, `terraform init` with the same `-backend-config`, download `tfplan`, `terraform apply tfplan`. The environment gate pauses here until the owner approves.
 - Fork PRs get no `id-token`, so the plan job fails for forks. Acceptable for a solo repo; never switch to `pull_request_target`.
 - Public outputs. The repository is public: run logs, job summaries, the PR comment and the drift issue (Phase 6) are public, and any signed-in GitHub user can download the `tfplan` artifact. AWS does not treat the account ID as a secret, but targeted probing of an account starts with it, and this repository keeps it out of everything public, not only out of commits. The PR comment, the job summaries and the drift issue never show it; the run log follows the decision below; the `tfplan` artifact is the one accepted exception (last point).
   - Text the workflow posts itself (the PR comment, `$GITHUB_STEP_SUMMARY`, the drift issue) goes through one shared redaction step that replaces the account ID with `<account-id>`. `::add-mask::` does not help there: it masks the run log only, not text sent through the API.
   - The run log: GitHub prints a repository variable unmasked wherever a step uses it (`with:` inputs, `env:` values, expanded `run:` scripts). With the role ARNs as variables, the account ID therefore appears in the first step that uses one, before any `::add-mask::` can run. **Open decision for the owner before Phase 4:** (a) keep the role ARNs as variables and accept the account ID in the header of the first step, which registers it with `::add-mask::` so that everything after it in the job is masked; or (b) store the account ID as a repository secret whose name does not contain `AWS` (for example `ACCOUNT_ID`), which GitHub masks from the first line of every job, and build the role ARNs from it. The secret is not a credential, so access stays OIDC only. (b) changes, in the same pull request: CLAUDE.md ("No AWS secrets in GitHub Secrets; role ARNs and the bucket name are repository variables" needs an explicit exception for this one value), the security agent (section D expects no repository secrets, section B blocks `secrets.AWS_*`), and the bootstrap output `github_variable_commands`.
+  - The state bucket's name is in the same position: every `terraform init` needs it (`-backend-config`, Phase 3), and as a repository variable it prints unmasked in the run log. Decide it together with the account ID.
   - The `tfplan` artifact is the accepted exception: it holds the whole plan in plain text, including the account ID in every ARN, and cannot be redacted. It stays because the approved apply must run exactly the reviewed plan (decision table, *Approval gate*). Upload it only on `main`, with retention 1 day; nothing secret ever goes into the plan, the state or `user_data`.
 
 Steps:
@@ -284,7 +304,7 @@ Notes
 | `reaper.yml` | nightly + manual | `cleanup` | `gha-cleanup` | `node_enabled = false`, unattended. |
 | `drift.yml` | weekly + manual | none | `gha-plan` | `plan -refresh-only -detailed-exitcode`; opens/updates a `drift` issue. |
 
-Common to all: `permissions` declared per job (default none), `id-token: write` only where a role is assumed, `concurrency: terraform-lab`, every action pinned to a full-length commit SHA with its version in a comment (the repository requires SHA pinning since 2026-12-15, so a tag pin fails), `TF_IN_AUTOMATION=1`, `TF_INPUT=0`.
+Common to all: `permissions` declared per job (default none), `id-token: write` only where a role is assumed, `concurrency: terraform-lab`, every action pinned to a full-length commit SHA with its version in a comment (the repository requires SHA pinning since 2026-12-15, so a tag pin fails), `TF_IN_AUTOMATION=1`, `TF_INPUT=0`, and `terraform init -backend-config="bucket=$TF_STATE_BUCKET"` wherever the state is used (the bucket name is not in `backend.tf`).
 
 ---
 
@@ -348,6 +368,7 @@ Answers are deliberately not written here.
 | 12 | Fork PRs cannot assume the plan role (no ID token). | Accepted for a solo public repo; never use `pull_request_target`. |
 | 13 | Two workflows running at once (e.g. reaper during a session apply). | `concurrency: terraform-lab` in every workflow plus the S3 lock file. |
 | 14 | `gha-apply` drifting towards `AdministratorAccess` during debugging. | Add actions one `AccessDenied` at a time; the single broad statement (`ec2:*` in-region) is documented. |
+| 15 | Trivy evaluates `count`: with `node_enabled = false` it never checks the instance and still passes. | Every scan passes `--tf-vars infra/trivy.tfvars` (`node_enabled = true`). Found in Phase 3 with a deliberately broken copy. |
 
 ---
 
