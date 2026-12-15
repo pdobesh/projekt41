@@ -145,5 +145,6 @@ All of them share the concurrency group `terraform-lab` with `session.yml`, and 
 | `No such file or directory` in step 2 | k3s is not installed yet: wait for `status: done`. |
 | kubectl: `connection refused` or `Unable to connect to the server` | The port forwarding of step 3 is not running. |
 | kubectl: `x509: certificate signed by unknown authority` | The kubeconfig is from an earlier session: repeat step 2. |
+| A run shows `Cancelled` and none of its jobs ran | A newer run of `terraform-lab` replaced it while it waited (PLAN.md, section 10, issue 18). A run that waits for its approval in `prod` also holds the group. Approve or cancel that run, then start the cancelled one again. |
 
 For a look around on the node, `aws ssm start-session --target "${NODE_ID}"` opens a shell as `ssm-user`, who may use `sudo`.

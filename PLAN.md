@@ -3,7 +3,7 @@
 Terraform-managed AWS base + GitHub Actions pipeline that authenticates with OIDC (no AWS keys anywhere),
 plans on pull requests, applies only after approval, and runs one k3s node that can be switched on and off.
 
-Status: Phase 2 (bootstrap) applied on 2026-12-14; its checkpoint passed on 2026-12-15. Phase 3 (infra code, tests, local plan) passed its checkpoint on 2026-12-15. Phase 4 (pipeline and first apply) passed its checkpoint on 2026-12-15. Phase 5 (session on/off and SSM access) passed its checkpoint on 2026-12-15. Phase 6 is next. Working folder: `C:\pokusy\projekt41`.
+Status: Phase 2 (bootstrap) applied on 2026-12-14; its checkpoint passed on 2026-12-15. Phase 3 (infra code, tests, local plan) passed its checkpoint on 2026-12-15. Phase 4 (pipeline and first apply) passed its checkpoint on 2026-12-15. Phase 5 (session on/off and SSM access) passed its checkpoint on 2026-12-15. Phase 6 (reaper and drift) passed its checkpoint on 2026-12-15. Phase 7 is next. Working folder: `C:\pokusy\projekt41`.
 
 Repository: https://github.com/pdobesh/projekt41 (public, created 2026-12-13 14:35 UTC, default branch `main`).
 
@@ -351,6 +351,28 @@ Steps:
 
 **Checkpoint:** run the reaper manually while the node is on → node gone. Run drift manually → exit 0, no issue. Create drift by hand (add a tag in the console) → issue opened. Remove the manual change.
 
+**Checkpoint passed on 2026-12-15.** All times are UTC.
+- [x] Pull request 14 added `reaper.yml` and `drift.yml`. It was merged as cf200a6 with a noreply author and committer, and started no run. GitHub then listed both workflows as active.
+- [x] The owner started a session ([run 49609478518](https://github.com/pdobesh/projekt41/actions/runs/49609478518)). The node was launched at 18:01:39.
+- [x] The first manual reaper run never ran, an example of section 10, issue 18:
+  - `start` had been dispatched twice, 16 s apart. The second run waited for its approval in `prod` and held `terraform-lab`.
+  - The reaper run 49610010779 queued behind it. It was cancelled at 18:06:14, two seconds after the drift run 49610690352 joined the queue, and no job of it ran.
+  - With the owner's yes, Claude cancelled the waiting drift run first, then the second `start`, so that the drift check would not run with the node on.
+- [x] The reaper, by hand with the node on ([run 49612217216](https://github.com/pdobesh/projekt41/actions/runs/49612217216)): `Plan: 0 to add, 0 to change, 1 to destroy`, then `1 destroyed`. The instance was terminated at 18:14:09, after about 12 minutes, under 0.03 USD.
+  - CloudTrail lists 44 calls of the session `reaper-49612217216`. The only write call is `TerminateInstances`, and no call was denied, so `gha-cleanup` needs nothing more.
+  - With `claude-ro`: no instance tagged `Project = lab` in any state but `terminated`, and no volume with that tag.
+- [x] Drift by hand without a change. The first run ([run 49612607174](https://github.com/pdobesh/projekt41/actions/runs/49612607174)) printed "No changes" but exited with 2. It opened issue #15, which reported drift that was not there (section 10, issue 17). Pull request 16 (c2084b7) made `drift.yml` decide by `resource_drift`, and its merge closed #15. Claude then dispatched drift with the owner's agreement ([run 49621505254](https://github.com/pdobesh/projekt41/actions/runs/49621505254)): exit code 2, 0 changed objects, the report job skipped, no issue.
+- [x] Drift made by hand. The owner added the tag `DriftTest = 1` to `lab-vpc`, and Claude saw it with `claude-ro` at 19:19:40. Drift ([run 49625895907](https://github.com/pdobesh/projekt41/actions/runs/49625895907)) found 1 changed object, `module.network.aws_vpc.this` with the new tag in `tags` and `tags_all`, and opened issue #17.
+- [x] The owner removed the tag; it was gone at 19:25:50. Drift ([run 49627168448](https://github.com/pdobesh/projekt41/actions/runs/49627168448)) found 0 changed objects and added nothing to #17.
+- [x] `gha-cleanup` cannot create (section 8). The IAM policy simulator, as `claude-ro`, with `aws:RequestedRegion = eu-north-1`:
+  - explicit deny for `ec2:RunInstances`, `ec2:StartInstances`, `ec2:CreateSecurityGroup`, `ec2:CreateTags`, `iam:PassRole` and `iam:CreateRole`;
+  - implicit deny for `ec2:ModifyInstanceAttribute` and `ec2:DeleteTags`;
+  - `ec2:TerminateInstances` allowed only on an instance tagged `Project = lab`.
+
+  Without the region, the organization's SCP denies everything, so a simulation needs it.
+- [x] Public outputs. The logs of all runs above and the text of issues #15 and #17 were searched for the real account ID and bucket name without printing them. Neither appears.
+- [ ] Not seen yet: the first scheduled reaper run, due at 23:00 on 2026-12-15. With the node off, it should report `0 destroyed`.
+
 ### Phase 7 — Hardening, documentation, acceptance
 - Delete `oidc-claims.yml` (or keep it `workflow_dispatch`-only and documented as a debugging tool).
 - Review the three roles: every statement broader than a single resource gets a comment with the reason (brief requirement).
@@ -414,7 +436,7 @@ Two hours a day ≈ 0.22 USD/day ≈ 6–7 USD/month. A node forgotten for a mon
 - [ ] `docs/adr/0001-k3s-not-eks.md` and `docs/adr/0002-oidc-roles.md` exist; `docs/learning-log.md` has the OIDC `sub` entry.
 
 Additional checks worth doing
-- [ ] `gha-cleanup` cannot `RunInstances` (test with the role's permission simulator or by a deliberately wrong `-var node_enabled=true` in a manual reaper run — it must fail).
+- [x] `gha-cleanup` cannot `RunInstances` (test with the role's permission simulator or by a deliberately wrong `-var node_enabled=true` in a manual reaper run — it must fail). *Passed 2026-12-15 (Phase 6), with the simulator: an explicit deny, as for every create call. Only `TerminateInstances` on an instance tagged `Project = lab` is allowed.*
 - [ ] The state bucket rejects `--no-verify-ssl` / plain HTTP access.
 - [ ] Trivy config scan is green or every suppression in `.trivyignore` has a justification.
 
@@ -452,7 +474,8 @@ Answers are deliberately not written here.
 | 14 | `gha-apply` drifting towards `AdministratorAccess` during debugging. | Add actions one `AccessDenied` at a time; the single broad statement (`ec2:*` in-region) is documented. |
 | 15 | Trivy evaluates `count`: with `node_enabled = false` it never checks the instance and still passes. | Every scan passes `--tf-vars infra/trivy.tfvars` (`node_enabled = true`). Found in Phase 3 with a deliberately broken copy. |
 | 16 | A condition key holds a different value than the API shows. For Canonical's Ubuntu AMIs, `describe-images` gives the owner ID `099720109477`, but `ec2:Owner` is `amazon`. Plan-mode tests check only the policy text. | Only a real call proves a guardrail. Decode the authorization message of a denied call with `tf-admin` (`sts:DecodeAuthorizationMessage`; `claude-ro` may not). Found in Phase 5. |
-| 17 | A refresh-only plan exits with 2 although no object changed. For this lab, Terraform 1.17 prints "No changes", and `terraform show -json` gives `applyable: true` and an empty `resource_drift`. A `local_file` test exits with 0. | `drift.yml` counts the `resource_drift` entries and uses the exit code only to stop on an error. Found in the Phase 6 checkpoint: issue #15 reported drift that was not there. |
+| 17 | A refresh-only plan exits with 2 although no object changed. For this lab, Terraform 1.17 prints "No changes", and `terraform show -json` gives `applyable: true` and an empty `resource_drift`. The cause is any data source, here `aws_ssm_parameter.ubuntu`. Each managed resource refreshed alone exits with 0. A local configuration without a data source exits with 0, and adding `data "local_file"` makes it exit with 2. | `drift.yml` counts the `resource_drift` entries and uses the exit code only to stop on an error. Found in the Phase 6 checkpoint: issue #15 reported drift that was not there. |
+| 18 | A run that waits for its approval in `prod` holds `terraform-lab`, and a newer waiting run replaces an older one. In the Phase 6 checkpoint an accidental second `start` waited for approval. The manual reaper run queued behind it was cancelled when a drift run joined. The nightly reaper can be replaced the same way. | Dispatch once, then check the Actions list. Approve or cancel a waiting run before starting another. To clear a queue, cancel the waiting runs before the one that holds the group, or the next waiting run starts at once. The reaper is a safety net, not a guarantee: stop the node yourself. |
 
 ---
 
