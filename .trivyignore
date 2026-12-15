@@ -1,0 +1,15 @@
+# Accepted Trivy findings in the whole repository. Each entry has a one-line reason; the
+# design is in PLAN.md. Trivy reads this file when it runs from the repository root:
+#   trivy config --severity HIGH,CRITICAL --exit-code 1 --tf-vars infra/trivy.tfvars infra
+
+# AWS-0104 (CRITICAL), node security group allows all egress: the SSM agent, k3s downloads and images need it without paid NAT or VPC endpoints; there is no inbound rule.
+AWS-0104
+
+# AWS-0164 (HIGH), public subnet maps public IPv4: outbound only instead of a NAT gateway; nothing listens because the security group has no inbound rule.
+AWS-0164
+
+# AWS-0178 (MEDIUM), no VPC flow logs: they bill for log storage and need a delivery role or bucket that gha-apply may not create; nothing inbound to record.
+AWS-0178
+
+# AWS-0132 (HIGH), bootstrap state bucket uses SSE-S3, not a customer managed KMS key: chosen in Phase 2 (a key bills monthly and needs its own policy); the state holds no secrets, IAM and the bucket policy limit access.
+AWS-0132
