@@ -2,6 +2,14 @@
 
 Newest entry first. Each entry: what happened, why, what changed.
 
+## 2026-12-15: Canonical's Ubuntu AMI reports `ec2:Owner = amazon`
+
+**What happened.** The first `session.yml start` ([run 49574297846](https://github.com/pdobesh/projekt41/actions/runs/49574297846)) planned exactly one instance. `RunInstances` then failed with an explicit Deny on the image `ami-0c493332ee719c860`. The decoded authorization message named the guardrail `DenyAmisFromOtherOwners`, which allowed only `ec2:Owner = 099720109477`, Canonical's owner ID. In the request context, `ec2:Owner` was `amazon`; Canonical's ID appeared only as the image's account.
+
+**Why.** `describe-images` shows this AMI with `OwnerId = 099720109477` and `ImageOwnerAlias = amazon`. For an AMI with that alias, the condition key carries the alias, not the owner ID. The EC2 user guide's example policy says the same: `ec2:Owner = amazon` covers AMIs "owned by Amazon, or certain trusted and verified partners". The guardrail was written from the owner ID. The plan-mode tests check the policy text, not the value AWS puts into the key, so only a real `RunInstances` could show the mistake. The alias was visible before the run, and the Deny was expected.
+
+**What changed.** The guardrail allows `ec2:Owner` `amazon` and Canonical's ID. Marketplace AMIs and AMIs from other accounts stay denied, and a test rejects `aws-marketplace` in `allowed_ami_owners`. `bootstrap/README.md` lists the new accepted risk: the key cannot tell Canonical's AMIs from Amazon's own or from other verified providers', and some of those bill a licence fee by the hour. The denied run created nothing. Only the owner's `tf-admin` could decode the message: `claude-ro` (`ReadOnlyAccess`) may not call `sts:DecodeAuthorizationMessage`.
+
 ## 2026-12-15: A repository variable prints in the public run log, a secret does not
 
 **What happened.** The Phase 4 workflow needs the AWS account ID, inside the role ARNs, and the state bucket's name, for `terraform init`. As repository variables, both would print unmasked in the public run log. GitHub prints a variable wherever a step uses it, before any `::add-mask::` can run.

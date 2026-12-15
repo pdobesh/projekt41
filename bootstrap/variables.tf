@@ -94,13 +94,14 @@ variable "max_volume_size_gb" {
 }
 
 variable "allowed_ami_owners" {
-  description = "AMI owners gha-apply may launch from. 099720109477 is Canonical, the public owner ID of the Ubuntu AMIs in the SSM parameters /aws/service/canonical/ubuntu/*."
+  description = "AMI owners gha-apply may launch from, as the condition key ec2:Owner reports them. For an AMI with the owner alias amazon it is \"amazon\": Amazon's own AMIs and those of verified providers, among them Canonical's Ubuntu AMIs in /aws/service/canonical/ubuntu/*. For other AMIs it is the owner ID; 099720109477 is Canonical."
   type        = list(string)
-  default     = ["099720109477"]
+  default     = ["amazon", "099720109477"]
 
+  # aws-marketplace stays out: Marketplace AMIs can bill per hour.
   validation {
-    condition     = length(var.allowed_ami_owners) > 0 && alltrue([for o in var.allowed_ami_owners : can(regex("^[0-9]{12}$", o))])
-    error_message = "List at least one owner, each as a 12-digit owner ID."
+    condition     = length(var.allowed_ami_owners) > 0 && alltrue([for o in var.allowed_ami_owners : can(regex("^([0-9]{12}|amazon)$", o))])
+    error_message = "List at least one owner, each as \"amazon\" or a 12-digit owner ID. aws-marketplace is not allowed."
   }
 }
 

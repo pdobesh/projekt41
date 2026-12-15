@@ -55,7 +55,7 @@ Then:
 Guardrails on `gha-apply`, as explicit Deny statements:
 
 - only the instance types in `allowed_instance_types` (default `m7i-flex.large`), only with IMDSv2 required and hop limit 1, no dedicated tenancy;
-- only AMIs from `allowed_ami_owners` (default Canonical), so no paid Marketplace AMIs;
+- only AMIs whose owner, as the condition key `ec2:Owner` reports it, is in `allowed_ami_owners`: by default `amazon`, which covers Canonical's Ubuntu AMIs, and Canonical's owner ID; so no paid Marketplace AMIs and no AMIs from other accounts;
 - no standalone EBS volumes; the root volume only encrypted, at most `max_volume_size_gb` (default 30), no io1/io2, no IOPS or throughput above the gp3 baseline;
 - no in-place change of an instance or volume (type, size, metadata options, stop): the node is always replaced;
 - no inbound security group rules, and no in-place edit of any rule (`ModifySecurityGroupRules`), so egress rules are written inline in `aws_security_group`;
@@ -75,6 +75,7 @@ Found by the `public-repo-security` review and accepted for a solo-owner lab:
 
 - **The guardrails are a deny list.** `gha-apply` has `ec2:*` in one Region, and the Deny statements name the risky actions known today. An EC2 action they do not name is allowed, for example a new billed resource type. An allow-list of exact EC2 actions would be stricter; it is left for after Phase 3, when the actions Terraform really calls are known (CloudTrail).
 - **Pull requests can read the state and `user_data`.** `gha-plan` is trusted for every pull request from a branch of this repository: it reads the `infra/` state and `ec2:Describe*`, which includes `user_data`. Rule: no secret ever goes into the state or into `user_data`. The k3s token is generated on the node; the kubeconfig is fetched over SSM and never stored.
+- **AMIs with the owner alias `amazon`.** For such an AMI, `ec2:Owner` is `amazon`, not the owner's ID. Canonical's Ubuntu AMIs have that alias: their owner ID is `099720109477`, but the first `RunInstances` in Phase 5 was denied until `amazon` was allowed. So the guardrail cannot tell Canonical's AMIs from Amazon's own or from other verified providers'. Some of those carry an hourly licence fee, for example Windows. The instance type is still fixed, and Marketplace AMIs and AMIs from any other account are still denied. A tighter check might use the AMI's account, which the decoded authorization message showed as `099720109477`; it is untested.
 - **Number of instances.** IAM cannot limit how many instances `gha-apply` starts. The limits are the EC2 vCPU quota, the 5/10/25 USD alerts and, while the account stays on the AWS free plan, the credit: the free plan does not charge beyond it.
 - **Branch of `gha-apply` and `gha-cleanup`.** An environment job's `sub` has no branch, and AWS checks only `aud` and `sub` from the GitHub token. That only `main` reaches `prod` and `cleanup` is enforced by the GitHub environments' deployment-branch policies. A later option: customise the repository's OIDC `sub` template to include the ref, then confirm the new values with the Phase 1 probe.
 - **The lock file.** `gha-plan` can create and delete `<key>.tflock`, as the brief requires (state read and lock), so a same-repository pull request could hold or break the lock. Fork pull requests get no OIDC token.

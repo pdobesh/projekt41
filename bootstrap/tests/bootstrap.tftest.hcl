@@ -200,9 +200,9 @@ run "permissions_stay_least_privilege" {
   assert {
     condition = anytrue([
       for s in jsondecode(aws_iam_role_policy.pipeline["gha-apply/guardrails"].policy).Statement :
-      s.Sid == "DenyAmisFromOtherOwners" && try(s.Condition.StringNotEquals["ec2:Owner"], []) == ["099720109477"]
+      s.Sid == "DenyAmisFromOtherOwners" && try(s.Condition.StringNotEquals["ec2:Owner"], []) == ["amazon", "099720109477"]
     ])
-    error_message = "gha-apply may launch only Canonical AMIs."
+    error_message = "gha-apply may launch only AMIs whose ec2:Owner is amazon (which covers Canonical's Ubuntu AMIs) or Canonical's owner ID."
   }
 
   assert {
@@ -348,6 +348,16 @@ run "rejects_empty_instance_type_list" {
   }
 
   expect_failures = [var.allowed_instance_types]
+}
+
+run "rejects_marketplace_ami_owner" {
+  command = plan
+
+  variables {
+    allowed_ami_owners = ["amazon", "aws-marketplace"]
+  }
+
+  expect_failures = [var.allowed_ami_owners]
 }
 
 run "bucket_name_is_s3_safe_for_any_repo_name" {
