@@ -2,6 +2,14 @@
 
 Newest entry first. Each entry: what happened, why, what changed.
 
+## 2026-12-15: Trivy skips a resource whose `count` is 0
+
+**What happened.** In Phase 3, `trivy config infra` passed without checking the instance at all. `infra/envs/lab` keeps `node_enabled = false`, so Trivy evaluates `count = 0` and the instance does not exist for it. A copy of `infra/` with IMDSv1 and an unencrypted root volume passed with exit code 0.
+
+**Why it matters.** A green scan looked like proof that the node is hardened, while the checks for it never ran. The same would happen in the pipeline.
+
+**What changed.** Every scan passes `--tf-vars infra/trivy.tfvars`, which sets `node_enabled = true` for the scan only. With it, the broken copy fails with `AWS-0028` (IMDS) and `AWS-0131` (encryption), and the real code passes.
+
 ## 2026-12-13: OIDC `sub` claim uses numeric IDs for this repository
 
 **What happened.** GitHub changed the format of the OIDC `sub` claim. Repositories created, renamed or transferred after 15 July 2026 send the owner and repository with their numeric IDs, for example `repo:OWNER@OWNER-ID/REPO@REPO-ID:ref:refs/heads/main`. Older repositories keep `repo:OWNER/REPO:...` unless they opt in. This repository was created on 2026-12-13, so it gets the new format.
