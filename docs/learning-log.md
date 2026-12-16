@@ -2,6 +2,22 @@
 
 Newest entry first. Each entry: what happened, why, what changed.
 
+## 2026-12-16: The first scheduled reaper run started 11 hours late
+
+**What happened.** `reaper.yml` runs on the schedule `0 23 * * *`, so its first scheduled run was due at 23:00 UTC on 2026-12-15, about six hours after the workflow reached `main`. GitHub created it at 10:00:32 UTC on 2026-12-16 ([run 49770046133](https://github.com/pdobesh/projekt41/actions/runs/49770046133)), and no other reaper run that night. The node was off, so the run changed nothing: `0 added, 0 changed, 0 destroyed`.
+
+**Why.** GitHub does not promise the time of a scheduled run. Its documentation says that a run can be delayed, or dropped, when Actions is busy, that the start of every hour is a busy time, and that another minute of the hour makes a delay less likely. The GitHub status page listed no incident that night, so the cause of this delay is not visible from outside.
+
+**What changed.** The workflow did not change. README already said not to rely on the reaper and now gives this delay as the example. With a node left on, the 11 hours would have cost about 1.20 USD. Stop every session with `session.yml stop`; the reaper and the budget alerts are the safety nets.
+
+## 2026-12-15: A bucket cannot reject `--no-verify-ssl`
+
+**What happened.** The acceptance list (PLAN.md, section 8) asked that the state bucket reject `--no-verify-ssl` and plain HTTP. In Phase 7, `claude-ro` listed the bucket and read the state object over `http://`. Both calls were denied "with an explicit deny in a resource-based policy", while the same listing over HTTPS worked. `--no-verify-ssl` was not tried, because no server can see it.
+
+**Why.** `--no-verify-ssl` only turns off the client's check of the server certificate. The request still travels over TLS, so the condition key `aws:SecureTransport` is true, and the bucket policy cannot tell it from any other request. What the flag gives up is the client's proof that it talks to AWS: a man in the middle could read the response or answer in AWS's place.
+
+**What changed.** Section 8 records plain HTTP as rejected by the bucket policy, and `--no-verify-ssl` as a client-side rule: never use the flag.
+
 ## 2026-12-15: The first drift run reported drift that was not there
 
 **What happened.** In the Phase 6 checkpoint the reaper ended the node, and the drift check ran right after it. Its refresh-only plan printed "No changes" but exited with 2. `drift.yml` took exit code 2 as drift, as PLAN.md said, and opened issue #15 with a report that said nothing had changed.
@@ -102,7 +118,7 @@ repo:pdobesh@354404008/projekt41@1495127247:environment:cleanup
 
 Two details worth remembering. A job with an environment gets the `environment:` form of `sub`, not the `ref:` form, even though it runs on `main`; the branch is only visible in the separate `ref` claim. And the pull request token says `pull_request` without the branch or pull request number, so a trust policy cannot tell pull requests apart by `sub`.
 
-**What changed.** The trust policies in `bootstrap/` are built from the observed values, not from documentation examples. The probe workflow stays available for debugging.
+**What changed.** The trust policies in `bootstrap/` are built from the observed values, not from documentation examples. The probe workflow stayed available for debugging until Phase 7 deleted it; PLAN.md, Phase 7 says how to restore it.
 
 ## 2026-12-13: A GitHub merge commit exposed the account email
 
