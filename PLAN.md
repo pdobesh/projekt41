@@ -3,7 +3,7 @@
 Terraform-managed AWS base + GitHub Actions pipeline that authenticates with OIDC (no AWS keys anywhere),
 plans on pull requests, applies only after approval, and runs one k3s node that can be switched on and off.
 
-Status: Phase 2 (bootstrap) applied on 2026-12-14; its checkpoint passed on 2026-12-15. Phase 3 (infra code, tests, local plan) passed its checkpoint on 2026-12-15. Phase 4 (pipeline and first apply) passed its checkpoint on 2026-12-15. Phase 5 (session on/off and SSM access) passed its checkpoint on 2026-12-15. Phase 6 (reaper and drift) passed its checkpoint on 2026-12-15. Phase 7 is next. Working folder: `C:\pokusy\projekt41`.
+Status: Phase 2 (bootstrap) applied on 2026-12-14; its checkpoint passed on 2026-12-15. Phase 3 (infra code, tests, local plan) passed its checkpoint on 2026-12-15. Phase 4 (pipeline and first apply) passed its checkpoint on 2026-12-15. Phase 5 (session on/off and SSM access) passed its checkpoint on 2026-12-15. Phase 6 (reaper and drift) passed its checkpoint on 2026-12-15. Phase 7 (hardening, documentation, acceptance) was done on 2026-12-16: every item of the acceptance list (section 8) passed; the understanding check (section 9) is the owner's. Working folder: `C:\pokusy\projekt41`.
 
 Repository: https://github.com/pdobesh/projekt41 (public, created 2026-12-13 14:35 UTC, default branch `main`).
 
@@ -95,7 +95,6 @@ The AI never does these. Tick them off before Phase 2.
 ```
 .
 ├── .github/workflows/
-│   ├── oidc-claims.yml      # temporary probe: prints token claims, not the token (delete after bootstrap)
 │   ├── terraform.yml        # PR: fmt/validate/test/trivy/plan+comment · main: plan → approve → apply
 │   ├── session.yml          # manual start/stop of the node (env prod)
 │   ├── reaper.yml           # nightly node_enabled=false (env cleanup)
@@ -146,7 +145,7 @@ Everything in section 2. Record the account ID, region, and the GitHub `owner/re
 ### Phase 1 — Repository skeleton (done 2026-12-13)
 - `.gitignore`, `.terraform-version`, `README.md` (one paragraph + link to this plan), `docs/learning-log.md`, ADR files 0001 and 0002 as drafts.
 - `.github/workflows/oidc-claims.yml`: runs on a pull request that changes it and on `workflow_dispatch`. It requests the token with `curl` (no third-party action), masks it at once, decodes the **payload only**, and prints `sub`, `aud`, `iss`, `repository`, `repository_id`, `repository_owner`, `repository_owner_id`, `ref`, `environment`, `event_name`, `job_workflow_ref`. A matrix job runs the same in `environment: prod` and `environment: cleanup`, only on `main`. Never prints the raw token.
-- Kept as a debugging tool for now; decide in Phase 7 whether to delete it or keep it manual-only.
+- Kept as a debugging tool until Phase 7, which deleted it (the owner's decision). Phase 7 says how to restore it.
 
 **Checkpoint:** the probe run shows the real `sub` values. Expected for a repository created after 15 Jul 2026:
 `repo:OWNER@<owner-id>/REPO@<repo-id>:pull_request`, `...:ref:refs/heads/main`, `...:environment:prod`, `...:environment:cleanup`; `aud = sts.amazonaws.com`.
@@ -242,7 +241,7 @@ Files in `bootstrap/`:
   - Text the workflow posts itself (the PR comment, `$GITHUB_STEP_SUMMARY`, the drift issue) goes through one shared redaction step that replaces the account ID with `<account-id>`. `::add-mask::` does not help there: it masks the run log only, not text sent through the API.
   - The run log: GitHub prints a repository variable unmasked wherever a step uses it (`with:` inputs, `env:` values, expanded `run:` scripts). With the role ARNs as variables, the account ID therefore appears in the first step that uses one, before any `::add-mask::` can run. **Decision (owner, 2026-12-15): (b).** The account ID is the repository secret `ACCOUNT_ID`, which GitHub masks from the first line of every job, and the workflows build the role ARNs from it. The rejected option (a) kept the role ARNs as variables and accepted the account ID in the header of the first step that uses one, which registers it with `::add-mask::` for the rest of the job. The secret is not a credential, so access stays OIDC only, and no secret name contains `AWS`. The same pull request changed CLAUDE.md (an explicit exception for the two secrets), the security agent (section A looks for the bucket name, section B allows exactly these two secrets, section D expects them) and the bootstrap output `github_variable_commands`, now `github_settings_commands`.
   - The state bucket's name is in the same position: every `terraform init` needs it (`-backend-config`, Phase 3), and as a repository variable it prints unmasked in the run log. It went the same way: the repository secret `TF_STATE_BUCKET`, which the redaction step replaces with `<state-bucket>`.
-  - The `tfplan` artifact is the accepted exception: it holds the whole plan in plain text, including the account ID in every ARN, and cannot be redacted. It stays because the approved apply must run exactly the reviewed plan (decision table, *Approval gate*). Upload it only on `main`, with retention 1 day; nothing secret ever goes into the plan, the state or `user_data`.
+  - The `tfplan` artifact is the accepted exception: it holds the whole plan in plain text and cannot be redacted. A saved plan always contains the state bucket's name, because it records the backend settings, and it contains the account ID in the ARN of every resource that already exists. The first one, from Phase 4, held the bucket name once and no account ID, because every ARN in it was still unknown (checked in Phase 7). It stays because the approved apply must run exactly the reviewed plan (decision table, *Approval gate*). Upload it only on `main`, with retention 1 day; nothing secret ever goes into the plan, the state or `user_data`.
 
 **Implementation (2026-12-15).** What differs from the list above, and why:
 - The triggers also cover `.trivyignore` and `.terraform-version`, the other two inputs of the `check` job.
@@ -371,7 +370,9 @@ Steps:
 
   Without the region, the organization's SCP denies everything, so a simulation needs it.
 - [x] Public outputs. The logs of all runs above and the text of issues #15 and #17 were searched for the real account ID and bucket name without printing them. Neither appears.
-- [ ] Not seen yet: the first scheduled reaper run, due at 23:00 on 2026-12-15. With the node off, it should report `0 destroyed`.
+- [x] The first scheduled reaper run ([run 49770046133](https://github.com/pdobesh/projekt41/actions/runs/49770046133)) was due at 23:00 on 2026-12-15 but started 11 hours late, at 10:00:32 on 2026-12-16 (learning log). The GitHub status page listed no incident that night. With the node off, it reported `Apply complete! Resources: 0 added, 0 changed, 0 destroyed.`, and every step passed.
+  - Its log was searched without printing for the account ID and the bucket name, and holds neither.
+  - CloudTrail lists 23 calls of the session `reaper-49770046133`, all read-only, none denied.
 
 ### Phase 7 — Hardening, documentation, acceptance
 - Delete `oidc-claims.yml` (or keep it `workflow_dispatch`-only and documented as a debugging tool).
@@ -380,6 +381,21 @@ Steps:
 - `docs/adr/0002-oidc-roles.md`: why three roles instead of one, what each trust policy pins (`aud`, `sub` with environment), why the reaper runs unattended with a destroy-only role.
 - `README.md`: architecture picture, workflow table, how to start/stop a session, cost note, link to access.md.
 - Run the full acceptance list (section 8). Do the understanding check aloud (section 9).
+
+**Done on 2026-12-16.**
+- **The OIDC probe is deleted** (the owner's decision). `oidc-claims.yml` had confirmed the four `sub` values in Phase 1 and was not needed since. Both its jobs requested an ID token (`id-token: write`) without assuming a role, which the security gate reported as WARN. Now every job with `id-token: write` assumes a role.
+  - If GitHub changes the `sub` format again, restore the probe through a pull request: `git checkout e2742ef -- .github/workflows/oidc-claims.yml`.
+  - Its run on that pull request shows the `pull_request` value. After the merge, a manual run on `main` shows the other three; the `prod` job waits for the owner's approval.
+- **Broad IAM statements.** In `bootstrap/iam_policies.tf`, every statement whose `Resource` is broader than one resource has a comment above it with the reason, and the header lists the broad Allow statements.
+  - The guardrails' comments say why a Deny without a condition uses `"*"`, and why a Deny with a condition key names only that key's resource type: on `"*"`, a negated condition would also match the other resources of `RunInstances` and deny every launch.
+  - Only comments changed: the diff has no other line, and the 13 bootstrap tests pass. So `bootstrap/` needs no apply.
+  - The review found no statement that must change. Still open as an accepted risk (`bootstrap/README.md`): an allow-list of the EC2 actions that CloudTrail shows, instead of `ec2:*`. That would need a bootstrap apply by the owner.
+- **ADRs.** Both are accepted.
+  - 0001 has the measured start time, the instance, IPv4 and gp3 prices from the AWS Price List API, and the EKS price.
+  - 0002 has the CloudTrail evidence: 12 `AssumeRoleWithWebIdentity` calls for the three roles, all successful, each role only with its own `sub`.
+- **README.** An architecture picture (Mermaid, which GitHub renders), the workflow table, how to start and stop a session, the costs, and links to `docs/access.md` and the ADRs.
+- **Acceptance list** (section 8): every item passed, with its evidence next to it. Items 1 and 2 passed in Phases 4 and 5 and were not repeated, because they need an apply and a session, each approved by the owner.
+- **Understanding check** (section 9): the owner's, aloud. The answers are deliberately not written down.
 
 ---
 
@@ -393,7 +409,7 @@ Steps:
 
 Notes
 - AWS IAM can only condition on `sub` and `aud` (plus a few standard OIDC keys) for this provider — not on `repository_id`. That is why the trust policy must be built from the real `sub` string, which for new repositories carries the numeric IDs. Pin the full prefix, never `repo:*`.
-- If GitHub ever changes the format again, the probe workflow from Phase 1 is the diagnostic. Keep the learning-log entry.
+- If GitHub ever changes the format again, the probe workflow from Phase 1 is the diagnostic: restore it from the history as Phase 7 describes. Keep the learning-log entry.
 - Enable CloudTrail is **not** in scope, but the default 90-day event history is enough to see which action was denied.
 
 ---
@@ -402,7 +418,6 @@ Notes
 
 | Workflow | Trigger | Environment | Role | Does |
 |---|---|---|---|---|
-| `oidc-claims.yml` | manual | none / prod / cleanup | none | Prints decoded ID-token claims. Temporary. |
 | `terraform.yml` | PR, push to `main` | `prod` for apply only | plan → `gha-plan`, apply → `gha-apply` | fmt, validate, test, Trivy, plan + PR comment; on `main` plan → approval → apply of the saved plan. |
 | `session.yml` | manual (`start`/`stop`) | `prod` | `gha-apply` | `node_enabled = true|false`. |
 | `reaper.yml` | nightly + manual | `cleanup` | `gha-cleanup` | `node_enabled = false`, unattended. |
@@ -430,15 +445,24 @@ Two hours a day ≈ 0.22 USD/day ≈ 6–7 USD/month. A node forgotten for a mon
 
 - [x] A pull request shows the plan as a comment; the merge waits for approval; the apply succeeds. *Passed 2026-12-15 (Phase 4): the apply after the merge waited for approval in `prod`.*
 - [x] `aws ssm describe-instance-information` lists the node; `kubectl get nodes` shows `Ready` through SSM port forwarding. *Passed 2026-12-15 (Phase 5).*
-- [ ] `git grep -nE "AKIA|aws_secret_access_key"` finds nothing; the repository has no AWS credentials in GitHub Secrets (the list holds only `ACCOUNT_ID` and `TF_STATE_BUCKET`, which are not credentials; Phase 4).
-- [ ] `terraform test` passes with at least three assertions.
-- [x] After `session.yml stop`, `aws ec2 describe-instances --filters Name=tag:Project,Values=lab Name=instance-state-name,Values=running` returns no instance. *Passed 2026-12-15 (Phase 5). The tag filter was added then, because the same account also runs another project's instance.*
-- [ ] `docs/adr/0001-k3s-not-eks.md` and `docs/adr/0002-oidc-roles.md` exist; `docs/learning-log.md` has the OIDC `sub` entry.
+- [x] `git grep -nE "AKIA|aws_secret_access_key"` finds nothing; the repository has no AWS credentials in GitHub Secrets (the list holds only `ACCOUNT_ID` and `TF_STATE_BUCKET`, which are not credentials; Phase 4). *Passed 2026-12-15 (Phase 7).*
+  - The command matches only text that quotes it: this line, and the patterns in `.claude/agents/public-repo-security.md`. That holds for the working tree and for all 42 commits of all branches.
+  - The access key pattern `(AKIA|ASIA)[0-9A-Z]{16}`, and `aws_secret_access_key` or `aws_session_token` with a value, match nothing in the tree or the history.
+  - GitHub lists the repository secrets `ACCOUNT_ID` and `TF_STATE_BUCKET` and no other. The environments `prod` and `cleanup`, Dependabot and Codespaces have none. Secret scanning and push protection are on, with no open alert.
+- [x] `terraform test` passes with at least three assertions. *Passed 2026-12-15 (Phase 7), locally with Terraform 1.17.0: 5 runs in `infra/modules/network`, 8 in `infra/modules/k3s-node` and 13 in `bootstrap`, together 58 assertions and 11 rejected inputs, all pass. CI runs the module tests with 1.17.3 in the `check` job of `terraform.yml` (last on 2026-12-15, [run 49563577238](https://github.com/pdobesh/projekt41/actions/runs/49563577238)).*
+- [x] After `session.yml stop`, `aws ec2 describe-instances --filters Name=tag:Project,Values=lab Name=instance-state-name,Values=running` returns no instance. *Passed 2026-12-15 (Phase 5). The tag filter was added then, because the same account also runs another project's instance. Checked again with `claude-ro` in Phase 7: no instance tagged `Project = lab` in any state but `terminated`, and no volume with that tag.*
+- [x] `docs/adr/0001-k3s-not-eks.md` and `docs/adr/0002-oidc-roles.md` exist; `docs/learning-log.md` has the OIDC `sub` entry. *Passed 2026-12-15 (Phase 7): both ADRs are accepted, with the measured numbers and the CloudTrail evidence. The learning log's entry of 2026-12-13 holds the expected and the observed `sub` values.*
 
 Additional checks worth doing
 - [x] `gha-cleanup` cannot `RunInstances` (test with the role's permission simulator or by a deliberately wrong `-var node_enabled=true` in a manual reaper run — it must fail). *Passed 2026-12-15 (Phase 6), with the simulator: an explicit deny, as for every create call. Only `TerminateInstances` on an instance tagged `Project = lab` is allowed.*
-- [ ] The state bucket rejects `--no-verify-ssl` / plain HTTP access.
-- [ ] Trivy config scan is green or every suppression in `.trivyignore` has a justification.
+- [x] The state bucket rejects `--no-verify-ssl` / plain HTTP access. *Passed 2026-12-15 (Phase 7) for plain HTTP; `--no-verify-ssl` cannot be rejected by any server.*
+  - As `claude-ro`, `ListObjectsV2` and `GetObject` of the state object over `http://s3.eu-north-1.amazonaws.com` were denied "with an explicit deny in a resource-based policy": the statement `DenyInsecureTransport`. The same listing over HTTPS worked and showed only the state object.
+  - `--no-verify-ssl` only turns off the client's check of the server certificate. The request still travels over TLS, so `aws:SecureTransport` is true, and the bucket cannot tell it from any other request. The protection is not to use the flag.
+  - TLS below 1.2 is denied by `DenyOldTls` (policy checked in Phase 2); not tested live.
+- [x] Trivy config scan is green or every suppression in `.trivyignore` has a justification. *Passed 2026-12-15 (Phase 7), with Trivy 0.76.1 in WSL.*
+  - The pipeline's scan, `trivy config --severity HIGH,CRITICAL --exit-code 1 --skip-check-update --tf-vars infra/trivy.tfvars infra`, exits with 0, and so does the same scan of the whole repository. `infra` is clean at all severities too, apart from the accepted findings.
+  - Each of the four entries in `.trivyignore` has its reason.
+  - The whole repository at all severities also reports `AWS-0089` (LOW): the state bucket has no access logging. It is below the pipeline's threshold and is not suppressed.
 
 ---
 
