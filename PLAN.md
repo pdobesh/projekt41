@@ -242,7 +242,7 @@ Files in `bootstrap/`:
   - Text the workflow posts itself (the PR comment, `$GITHUB_STEP_SUMMARY`, the drift issue) goes through one shared redaction step that replaces the account ID with `<account-id>`. `::add-mask::` does not help there: it masks the run log only, not text sent through the API.
   - The run log: GitHub prints a repository variable unmasked wherever a step uses it (`with:` inputs, `env:` values, expanded `run:` scripts). With the role ARNs as variables, the account ID therefore appears in the first step that uses one, before any `::add-mask::` can run. **Decision (owner, 2026-12-15): (b).** The account ID is the repository secret `ACCOUNT_ID`, which GitHub masks from the first line of every job, and the workflows build the role ARNs from it. The rejected option (a) kept the role ARNs as variables and accepted the account ID in the header of the first step that uses one, which registers it with `::add-mask::` for the rest of the job. The secret is not a credential, so access stays OIDC only, and no secret name contains `AWS`. The same pull request changed CLAUDE.md (an explicit exception for the two secrets), the security agent (section A looks for the bucket name, section B allows exactly these two secrets, section D expects them) and the bootstrap output `github_variable_commands`, now `github_settings_commands`.
   - The state bucket's name is in the same position: every `terraform init` needs it (`-backend-config`, Phase 3), and as a repository variable it prints unmasked in the run log. It went the same way: the repository secret `TF_STATE_BUCKET`, which the redaction step replaces with `<state-bucket>`.
-  - The `tfplan` artifact is the accepted exception: it holds the whole plan in plain text and cannot be redacted. A saved plan always contains the state bucket's name, because it records the backend settings, and it contains the account ID in the ARN of every resource that already exists. The first one, from Phase 4, held the bucket name once and no account ID, because every ARN in it was still unknown (checked in Phase 7). It stays because the approved apply must run exactly the reviewed plan (decision table, *Approval gate*). Upload it only on `main`, with retention 1 day; nothing secret ever goes into the plan, the state or `user_data`.
+  - The `tfplan` artifact is the accepted exception: it holds the whole plan in plain text and cannot be redacted. A saved plan always contains the state bucket's name, because it records the backend settings, and it contains the account ID in the ARN of every resource that already exists. The first one, from Phase 4, held the bucket name once and no account ID, because every ARN in it was still unknown (checked in Phase 7). It stays because the approved apply must run exactly the reviewed plan (decision table, *Approval gate*). Upload it only on `main`, with retention 1 day; nothing secret ever goes into the plan, the state or `user_data`. Since 2026-12-16 the job `delete-plan` deletes it as soon as the apply job has ended (Phase 7, *Plan artifact*).
 
 **Implementation (2026-12-15).** What differs from the list above, and why:
 - The triggers also cover `.trivyignore` and `.terraform-version`, the other two inputs of the `check` job.
@@ -406,6 +406,13 @@ Steps:
 - At 13:44 UTC Claude added the status check `gate`, from the source GitHub Actions (integration 15368), to the ruleset `main-protection`, at the owner's request. The other rules are unchanged, and the ruleset still has no bypass. The pull request that records this changes only documentation, so it tests the other path: its `check` and `plan` should be skipped, and it can be merged only once `gate` has passed.
 - Dependabot pull requests get no repository secrets. If one changes a Terraform input, such as an action pin in `terraform.yml`, `plan` fails, `gate` blocks the merge, and the ruleset has no bypass. Push the same change on a branch of your own and open a pull request from it.
 
+**Plan artifact (2026-12-16).** The security review of 2026-12-16 found no problem. It noted that the `tfplan` artifact of the Phase 4 apply could still be downloaded almost a day later, until its retention ended (Phase 4, *Public outputs*).
+- The job `delete-plan` of `terraform.yml` deletes the run's `tfplan` artifact as soon as the job `apply` has ended: after an apply, a failed apply, a rejected approval or a cancelled run.
+- The job needs `plan` and `apply`, runs with `if: always()` on the upload's condition, and holds only `actions: write`. It has no checkout and no AWS access.
+- The artifact is now public only while the apply waits for its approval and runs. Retention stays at 1 day.
+- To retry a failed apply, re-run all jobs. A re-run of only the failed jobs finds no plan to download, and a saved plan applies only to the state it was made from anyway.
+- Tested locally with a stub `gh`. The job first runs for real at the next push to `main` whose plan has changes. Check then that the run lists no artifact.
+
 ---
 
 ## 5. IAM design (bootstrap)
@@ -427,7 +434,7 @@ Notes
 
 | Workflow | Trigger | Environment | Role | Does |
 |---|---|---|---|---|
-| `terraform.yml` | PR, push to `main` | `prod` for apply only | plan → `gha-plan`, apply → `gha-apply` | fmt, validate, test, Trivy, plan + PR comment; on `main` plan → approval → apply of the saved plan. On a PR, the job `gate` is the required check. |
+| `terraform.yml` | PR, push to `main` | `prod` for apply only | plan → `gha-plan`, apply → `gha-apply` | fmt, validate, test, Trivy, plan + PR comment; on `main` plan → approval → apply of the saved plan, then `delete-plan` deletes the plan artifact. On a PR, the job `gate` is the required check. |
 | `session.yml` | manual (`start`/`stop`) | `prod` | `gha-apply` | `node_enabled = true|false`. |
 | `reaper.yml` | nightly + manual | `cleanup` | `gha-cleanup` | `node_enabled = false`, unattended. |
 | `drift.yml` | weekly + manual | none | `gha-plan` | `plan -refresh-only -detailed-exitcode`; opens/updates a `drift` issue. |
@@ -498,7 +505,7 @@ Answers are deliberately not written here.
 | 5 | Trivy flags the public IP, missing VPC flow logs, open egress. | `.trivyignore` with one-line justifications; these are deliberate design choices documented in the README. |
 | 6 | `terraform test` fails with "unknown value" on the SG ingress. | Write `ingress = []` explicitly; use `mock_provider`. |
 | 7 | Merge to `main` turns the node off (default `false`), and a PR plan opened while the node runs shows "1 to destroy". | Documented behaviour; start a session after the merge. Optional later improvement: keep the desired state in a repository variable that `session.yml` updates and all workflows read. |
-| 8 | Saved plan rejected by `apply` ("plan was created with a different version"). | Pin one Terraform version in `.terraform-version` and `setup-terraform`. Plan artifact retention 1 day. |
+| 8 | Saved plan rejected by `apply` ("plan was created with a different version"). | Pin one Terraform version in `.terraform-version` and `setup-terraform`. Plan artifact retention 1 day; `delete-plan` deletes it after the apply job, so retry a failed apply with a re-run of all jobs. |
 | 9 | `user_data` change → instance replacement. | Accepted (brief); `user_data_replace_on_change = true` makes it explicit. |
 | 10 | IMDSv2 hop limit 1 means pods cannot reach the instance metadata. | Intended; nothing in scope needs IMDS from inside a pod. Note it in access.md. |
 | 11 | Reaper runs unattended with apply rights. | Role can only terminate tagged instances and update state; any other change fails. |

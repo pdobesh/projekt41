@@ -17,7 +17,8 @@ name: terraform
 #   - Masking covers only the run log. The text this workflow posts itself (the job summary
 #     and the pull request comment) goes through the redaction step in the plan job.
 #   - The tfplan artifact holds the whole plan and cannot be redacted. It is uploaded only
-#     on main and kept for 1 day: the one accepted exception.
+#     on main and kept for 1 day: the one accepted exception. The job delete-plan deletes it
+#     as soon as the apply job has ended.
 #
 # Fork pull requests get neither secrets nor an OIDC token, so their plan job fails. That
 # is accepted. Never switch to pull_request_target.
@@ -346,6 +347,39 @@ jobs:
       # changed after the plan, Terraform rejects the stale plan.
       - name: Apply the reviewed plan
         run: terraform apply -no-color tfplan
+
+  # Any signed-in GitHub user can download an artifact of a public repository, and the saved
+  # plan holds the state bucket's name and the account ID in the ARN of every existing
+  # resource. A saved plan applies only once, and only to the state it was made from, so once
+  # the apply job has ended this job deletes it. It runs on the upload's condition, also after
+  # a failed apply, a rejected approval or a cancelled run. To retry a failed apply, re-run all
+  # jobs: a re-run of only the failed ones finds no plan to download.
+  delete-plan:
+    name: delete-plan
+    needs: [plan, apply]
+    if: always() && github.event_name == 'push' && needs.plan.outputs.exitcode == '2'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Deleting an artifact needs actions: write. No checkout and no AWS access.
+    permissions:
+      actions: write
+    steps:
+      - name: Delete the tfplan artifact of this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # An expired artifact can no longer be downloaded, so only the others are deleted.
+          ids=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?name=tfplan" \
+            --jq '.artifacts[] | select(.expired | not) | .id')
+          if [ -z "${ids}" ]; then
+            echo "This run has no tfplan artifact."
+            exit 0
+          fi
+          for id in ${ids}; do
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}"
+            echo "Deleted the tfplan artifact ${id}."
+          done
 
   # The one check the ruleset requires. A skipped job counts as passed for a required check,
   # and a job whose needed job failed is skipped too: if only plan were required, a pull
