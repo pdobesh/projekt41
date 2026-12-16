@@ -56,12 +56,12 @@ flowchart LR
 
 | Workflow | When | Approval | AWS role | What it does |
 |---|---|---|---|---|
-| `terraform.yml` | A pull request or a push to `main` that changes `infra/`, `.trivyignore`, `.terraform-version` or the workflow | Apply only: the owner, in `prod` | `gha-plan`, then `gha-apply` | Format, validate, tests, Trivy and a plan. A pull request gets the plan as a comment. On `main` the saved plan is applied after the approval, and only if it has changes |
+| `terraform.yml` | Every pull request, and a push to `main` that changes `infra/`, `.trivyignore`, `.terraform-version` or the workflow | Apply only: the owner, in `prod` | `gha-plan`, then `gha-apply` | Format, validate, tests, Trivy and a plan, if one of those paths changed. A pull request gets the plan as a comment, and its job `gate` is the check the merge requires. On `main` the saved plan is applied after the approval, and only if it has changes |
 | `session.yml` | By hand, `start` or `stop` | The owner, in `prod` | `gha-apply` | `start` creates the k3s node, `stop` terminates it |
 | `reaper.yml` | Every night at 23:00 UTC, or by hand | None (`cleanup`) | `gha-cleanup` | Switches the node off. Fails on purpose if anything else differs from `main` |
 | `drift.yml` | Mondays at 06:00 UTC, or by hand | None | `gha-plan` | A refresh-only plan. If something changed outside Terraform, it opens or updates an issue labelled `drift` |
 
-All four share the concurrency group `terraform-lab`: one run at a time, never cancelled by a newer one while it runs. GitHub keeps only the newest waiting run of the group, and a run that waits for its approval holds the group (PLAN.md, section 10, issue 18).
+All four share the concurrency group `terraform-lab`: one run at a time, never cancelled by a newer one while it runs. GitHub keeps only the newest waiting run of the group, and a run that waits for its approval holds the group (PLAN.md, section 10, issue 18). Pull request runs of `terraform.yml` are the exception: each pull request has a group of its own, and its plan reads the state without the lock, because it is never applied.
 
 ## Start and stop a session
 

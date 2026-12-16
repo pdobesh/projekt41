@@ -79,7 +79,7 @@ The AI never does these. Tick them off before Phase 2.
 - [x] Add the `workflow` scope to the `gh` token: `gh auth refresh -h github.com -s workflow`. Without it, pushing files under `.github/workflows/` over HTTPS is rejected. *Checked 2026-12-15 on the Windows `gh` token; the WSL `gh` token had it on 2026-12-14.*
 - [x] GitHub account keeps its email private and blocks command-line pushes that expose it (2026-12-13).
 - [x] Ruleset `main-protection` on the default branch (2026-12-13): pull request required with 0 approvals (a solo owner cannot approve their own pull request), merge method rebase only, no force push, no deletion, no bypass. Direct pushes to `main` are rejected.
-- [ ] Add the required status check `terraform / plan` to the ruleset after its first green run in Phase 4. Requiring a check that does not exist yet would block every merge. The same applies later: `terraform.yml` runs only for changes under its trigger paths, so a pull request that touches nothing there never reports the check, and a required check that never reports blocks the merge. Decide how to handle that when adding it.
+- [ ] Add the required status check `terraform / plan` to the ruleset after its first green run in Phase 4. Requiring a check that does not exist yet would block every merge. The same applies later: `terraform.yml` runs only for changes under its trigger paths, so a pull request that touches nothing there never reports the check, and a required check that never reports blocks the merge. Decide how to handle that when adding it. *Decided 2026-12-16: every pull request runs `terraform.yml`, and the required check is its job `gate`, not `plan` (Phase 7, *Required check*). Open until the ruleset requires `gate`.*
 - [x] Environments (2026-12-13): `prod` with required reviewer `pdobesh`, self-review allowed, wait timer 0; `cleanup` with no reviewers (the reaper runs unattended). Both accept deployments only from branch `main`, so no other branch can get a token for `gha-apply` or `gha-cleanup`. Since 2026-12-15 admins cannot bypass the rules of `prod`; `cleanup` still lets them.
 - [x] Fork pull requests from all external contributors need approval before workflows run (2026-12-13).
 - [x] Default `GITHUB_TOKEN` permissions are read-only and Actions cannot approve pull requests (GitHub default, checked 2026-12-13).
@@ -251,7 +251,7 @@ Files in `bootstrap/`:
 - One step in the `plan` job writes the comment and the job summary from `terraform show`. It replaces the account ID with `<account-id>` and the bucket name with `<state-bucket>`; if either is still in the text, the step fails and nothing is posted.
 - The sticky comment is found by a hidden marker (`<!-- terraform-plan -->`) and edited with `gh api`, so no third-party action is needed.
 - `tfplan` is uploaded, and `apply` runs, only on `main` and only when the plan has changes (exit code 2). A plan without changes asks for no approval.
-- `concurrency` is set for the whole workflow. While an apply waits for approval, every other run in the group waits too, and GitHub keeps only the newest pending run per group: a newer pending run cancels an older one.
+- `concurrency` is set for the whole workflow. While an apply waits for approval, every other run in the group waits too, and GitHub keeps only the newest pending run per group: a newer pending run cancels an older one. Since 2026-12-16 only runs on `main` use `terraform-lab`; a pull request run has a group of its own (Phase 7, *Required check*).
 - The owner created the two secrets on 2026-12-15, piped from the bootstrap outputs after an apply that changed only the outputs. The owner then deleted the old repository variables `TF_STATE_BUCKET`, `ROLE_PLAN_ARN`, `ROLE_APPLY_ARN` and `ROLE_CLEANUP_ARN`; `AWS_REGION` is the only variable left.
 
 Steps:
@@ -397,6 +397,12 @@ Steps:
 - **Acceptance list** (section 8): every item passed, with its evidence next to it. Items 1 and 2 passed in Phases 4 and 5 and were not repeated, because they need an apply and a session, each approved by the owner.
 - **Understanding check** (section 9): the owner's, aloud. The answers are deliberately not written down.
 
+**Required check (2026-12-16).** The last open item of section 2: the ruleset requires one status check, the job `gate` of `terraform.yml`.
+- A required check has to report on every pull request, or the merge stays blocked. So `pull_request` has no paths filter any more. The first job, `changes`, reads the pull request's changed files from the API and checks out no code. It uses the same paths as the `push` trigger, and `check` and `plan` run only if one of them changed.
+- Why `gate` and not `plan`: GitHub counts a skipped job as passed for a required check, and a job whose needed job failed is skipped. With only `plan` required, a pull request whose `check` failed would pass. `gate` runs last on every pull request, also after a failure. It passes only if `changes` passed and `check` and `plan` both passed, or were both skipped because no Terraform input changed.
+- Pull request runs left `terraform-lab`. Each pull request has a concurrency group of its own, and its plan reads the state without the lock (`-lock=false`): a pull request plan is never applied, so the lock protects nothing there. A pull request no longer waits for an approval in `prod`, never replaces a waiting run of the group (section 10, issue 18), and never makes a run that changes the state fail on the lock. Runs on `main` keep `terraform-lab` and the lock.
+- Then the owner adds the status check `gate`, from the source GitHub Actions, to the ruleset `main-protection` (section 2). A pull request that changes only documentation then shows whether `gate` passes with `check` and `plan` skipped.
+
 ---
 
 ## 5. IAM design (bootstrap)
@@ -418,12 +424,12 @@ Notes
 
 | Workflow | Trigger | Environment | Role | Does |
 |---|---|---|---|---|
-| `terraform.yml` | PR, push to `main` | `prod` for apply only | plan → `gha-plan`, apply → `gha-apply` | fmt, validate, test, Trivy, plan + PR comment; on `main` plan → approval → apply of the saved plan. |
+| `terraform.yml` | PR, push to `main` | `prod` for apply only | plan → `gha-plan`, apply → `gha-apply` | fmt, validate, test, Trivy, plan + PR comment; on `main` plan → approval → apply of the saved plan. On a PR, the job `gate` is the required check. |
 | `session.yml` | manual (`start`/`stop`) | `prod` | `gha-apply` | `node_enabled = true|false`. |
 | `reaper.yml` | nightly + manual | `cleanup` | `gha-cleanup` | `node_enabled = false`, unattended. |
 | `drift.yml` | weekly + manual | none | `gha-plan` | `plan -refresh-only -detailed-exitcode`; opens/updates a `drift` issue. |
 
-Common to all: `permissions` declared per job (default none), `id-token: write` only where a role is assumed, `concurrency: terraform-lab`, every action pinned to a full-length commit SHA with its version in a comment (the repository requires SHA pinning since 2026-12-15, so a tag pin fails), `TF_IN_AUTOMATION=1`, `TF_INPUT=0`, and `terraform init -backend-config="bucket=$TF_STATE_BUCKET"` wherever the state is used (the bucket name is not in `backend.tf`). Roles are assumed by `arn:aws:iam::${{ secrets.ACCOUNT_ID }}:role/<name>` in the region `vars.AWS_REGION`; `TF_STATE_BUCKET` comes from the secret of that name. Text a workflow posts itself goes through the redaction of Phase 4.
+Common to all: `permissions` declared per job (default none), `id-token: write` only where a role is assumed, `concurrency: terraform-lab` (for `terraform.yml` only on `main`), every action pinned to a full-length commit SHA with its version in a comment (the repository requires SHA pinning since 2026-12-15, so a tag pin fails), `TF_IN_AUTOMATION=1`, `TF_INPUT=0`, and `terraform init -backend-config="bucket=$TF_STATE_BUCKET"` wherever the state is used (the bucket name is not in `backend.tf`). Roles are assumed by `arn:aws:iam::${{ secrets.ACCOUNT_ID }}:role/<name>` in the region `vars.AWS_REGION`; `TF_STATE_BUCKET` comes from the secret of that name. Text a workflow posts itself goes through the redaction of Phase 4.
 
 ---
 
@@ -494,12 +500,12 @@ Answers are deliberately not written here.
 | 10 | IMDSv2 hop limit 1 means pods cannot reach the instance metadata. | Intended; nothing in scope needs IMDS from inside a pod. Note it in access.md. |
 | 11 | Reaper runs unattended with apply rights. | Role can only terminate tagged instances and update state; any other change fails. |
 | 12 | Fork PRs cannot assume the plan role (no ID token). | Accepted for a solo public repo; never use `pull_request_target`. |
-| 13 | Two workflows running at once (e.g. reaper during a session apply). | `concurrency: terraform-lab` in every workflow plus the S3 lock file. |
+| 13 | Two workflows running at once (e.g. reaper during a session apply). | `concurrency: terraform-lab` in every workflow plus the S3 lock file. Pull request plans of `terraform.yml` are the exception: they are never applied and read the state without the lock (Phase 7, *Required check*). |
 | 14 | `gha-apply` drifting towards `AdministratorAccess` during debugging. | Add actions one `AccessDenied` at a time; the single broad statement (`ec2:*` in-region) is documented. |
 | 15 | Trivy evaluates `count`: with `node_enabled = false` it never checks the instance and still passes. | Every scan passes `--tf-vars infra/trivy.tfvars` (`node_enabled = true`). Found in Phase 3 with a deliberately broken copy. |
 | 16 | A condition key holds a different value than the API shows. For Canonical's Ubuntu AMIs, `describe-images` gives the owner ID `099720109477`, but `ec2:Owner` is `amazon`. Plan-mode tests check only the policy text. | Only a real call proves a guardrail. Decode the authorization message of a denied call with `tf-admin` (`sts:DecodeAuthorizationMessage`; `claude-ro` may not). Found in Phase 5. |
 | 17 | A refresh-only plan exits with 2 although no object changed. For this lab, Terraform 1.17 prints "No changes", and `terraform show -json` gives `applyable: true` and an empty `resource_drift`. The cause is any data source, here `aws_ssm_parameter.ubuntu`. Each managed resource refreshed alone exits with 0. A local configuration without a data source exits with 0, and adding `data "local_file"` makes it exit with 2. | `drift.yml` counts the `resource_drift` entries and uses the exit code only to stop on an error. Found in the Phase 6 checkpoint: issue #15 reported drift that was not there. |
-| 18 | A run that waits for its approval in `prod` holds `terraform-lab`, and a newer waiting run replaces an older one. In the Phase 6 checkpoint an accidental second `start` waited for approval. The manual reaper run queued behind it was cancelled when a drift run joined. The nightly reaper can be replaced the same way. | Dispatch once, then check the Actions list. Approve or cancel a waiting run before starting another. To clear a queue, cancel the waiting runs before the one that holds the group, or the next waiting run starts at once. The reaper is a safety net, not a guarantee: stop the node yourself. |
+| 18 | A run that waits for its approval in `prod` holds `terraform-lab`, and a newer waiting run replaces an older one. In the Phase 6 checkpoint an accidental second `start` waited for approval. The manual reaper run queued behind it was cancelled when a drift run joined. The nightly reaper can be replaced the same way. | Dispatch once, then check the Actions list. Approve or cancel a waiting run before starting another. To clear a queue, cancel the waiting runs before the one that holds the group, or the next waiting run starts at once. The reaper is a safety net, not a guarantee: stop the node yourself. Pull request runs are not in the group since 2026-12-16. |
 
 ---
 
