@@ -123,5 +123,5 @@ Prices checked on 2026-12-15 with the AWS Price List API; PLAN.md, section 7 has
 
 - No AWS keys, tokens, Terraform state, plan files or kubeconfig in any commit.
 - AWS access from GitHub is OIDC only. The only repository secrets are `ACCOUNT_ID` and `TF_STATE_BUCKET`: identifiers, not credentials, kept secret so that GitHub masks them in the public run log.
-- `main` changes only through pull requests, merged with the rebase method.
+- `main` changes only through pull requests, merged with the rebase method once the required check `gate` has passed.
 - Every apply is approved by the owner in the `prod` environment.

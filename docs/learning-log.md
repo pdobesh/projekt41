@@ -2,6 +2,19 @@
 
 Newest entry first. Each entry: what happened, why, what changed.
 
+## 2026-12-16: A skipped job passes a required status check
+
+**What happened.** The last unchecked item of PLAN.md was a required status check. `terraform.yml` ran only for pull requests that change its paths. A pull request that changes only documentation would never report the check, and a required check that never reports blocks the merge.
+
+**Why.** The obvious fix has a hole: require `plan`, and skip it when nothing changed. GitHub counts a skipped job as passed for a required check, and a job whose needed job failed is skipped as well. With `plan` required, a pull request whose `check` failed (format, validation, tests or Trivy) could have been merged.
+
+**What changed.**
+- `terraform.yml` runs on every pull request. Its first job, `changes`, reads the changed files from the API, and `check` and `plan` run only when a Terraform input changed.
+- The ruleset requires one check, `gate`, the last job. It runs even after a failure. It passes only if `changes` passed and `check` and `plan` did what `changes` decided: both passed, or both were skipped.
+- Pull request runs left the concurrency group `terraform-lab`. Their plans read the state without the lock, because they are never applied.
+
+Two limits remain. A pull request that edits `terraform.yml` runs its own version of `gate`, so the owner's review of a workflow change stays the real boundary. And a Dependabot pull request that changes a Terraform input cannot pass `gate`, because it gets no secrets.
+
 ## 2026-12-16: The first scheduled reaper run started 11 hours late
 
 **What happened.** `reaper.yml` runs on the schedule `0 23 * * *`, so its first scheduled run was due at 23:00 UTC on 2026-12-15, about six hours after the workflow reached `main`. GitHub created it at 10:00:32 UTC on 2026-12-16 ([run 49770046133](https://github.com/pdobesh/projekt41/actions/runs/49770046133)), and no other reaper run that night. The node was off, so the run changed nothing: `0 added, 0 changed, 0 destroyed`.

@@ -88,6 +88,7 @@ WARN:
 - The account ID, a role ARN or the state bucket name taken from `vars.*` or written into a workflow: a variable prints unmasked in the public run log.
 - Text a workflow posts through the API or into `$GITHUB_STEP_SUMMARY` (a pull request comment, an issue, the job summary) that does not pass a redaction step replacing the values of `ACCOUNT_ID` and `TF_STATE_BUCKET`. Masking covers only the run log.
 - A workflow that writes state (`apply`) without a `concurrency:` group.
+- In `terraform.yml`: a `paths` filter on `pull_request`; a `gate` job that no longer needs every other job that runs on a pull request, or no longer has `if: always()`; or `-lock=false` outside pull request runs. `gate` is the one check the ruleset requires (PLAN.md, Phase 7, *Required check*). A skipped job counts as passed, and a required check that never reports blocks every merge.
 - `actions/checkout` without `persist-credentials: false` in a job that later runs untrusted code.
 - Uploading artifacts that may contain plan files with sensitive values, with retention longer than a few days.
 
@@ -138,6 +139,7 @@ Include its findings, honouring `.trivyignore` only where each entry has a justi
 | Branch protection | `gh api repos/<slug>/branches/main/protection` and `gh api repos/<slug>/rulesets` (then `rulesets/<id>` for details) | pull request required on `main`, no force push, no deletion, in either of the two | WARN |
 | Ruleset bypass | `bypass_actors` in the ruleset details | empty | WARN |
 | Merge methods | `allowed_merge_methods` of the ruleset's `pull_request` rule | `["rebase"]` only (merge and squash commits are authored by GitHub with the account email) | WARN |
+| Required status check | the ruleset's `required_status_checks` rule | exactly `gate` with `integration_id` 15368 (GitHub Actions), the last job of `terraform.yml` (set on 2026-12-16) | WARN: without it a pull request can be merged without checks and a plan; a check without the integration could be reported by something other than the workflow |
 | Environments | `gh api repos/<slug>/environments`, then `environments/<name>/deployment-branch-policies` | `prod` with a required reviewer, `cleanup` present, both limited to branch `main` | WARN |
 | Collaborators | `gh api repos/<slug>/collaborators --jq length` | 1 (the owner) | INFO; decides the solo-owner rule below |
 | Open secret scanning alerts | `gh api repos/<slug>/secret-scanning/alerts?state=open` | none | BLOCK |
