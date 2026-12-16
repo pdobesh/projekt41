@@ -90,7 +90,7 @@ WARN:
 - A workflow that writes state (`apply`) without a `concurrency:` group.
 - In `terraform.yml`: a `paths` filter on `pull_request`; a `gate` job that no longer needs every other job that runs on a pull request, or no longer has `if: always()`; or `-lock=false` outside pull request runs. `gate` is the one check the ruleset requires (PLAN.md, Phase 7, *Required check*). A skipped job counts as passed, and a required check that never reports blocks every merge.
 - `actions/checkout` without `persist-credentials: false` in a job that later runs untrusted code.
-- Uploading artifacts that may contain plan files with sensitive values, with retention longer than a few days.
+- Uploading artifacts that may contain plan files with sensitive values, with retention longer than a few days. In `terraform.yml`, the `tfplan` upload also needs the job `delete-plan`, which deletes the artifact once the apply job has ended. It has `needs: [plan, apply]`, `if: always()` with the upload's condition, and only `actions: write`. WARN if that job is missing or weaker.
 
 ## C. Terraform and IAM (`bootstrap/`, `infra/`)
 
