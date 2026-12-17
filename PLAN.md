@@ -413,6 +413,7 @@ Steps:
 - To retry a failed apply, re-run all jobs. A re-run of only the failed jobs finds no plan to download, and a saved plan applies only to the state it was made from anyway.
 - Tested locally with a stub `gh`. The job first runs for real at the next push to `main` whose plan has changes. Check then that the run lists no artifact.
 - To give it that run, a pull request of 2026-12-17 adds the tag `Repo` to every lab resource. The plan on `main` then only updates tags in place and creates nothing; the owner approves the apply in `prod` as usual.
+- **First real run (2026-12-17, run 50044640625 of `terraform.yml` on `main`, commit e230ce7).** The plan had 0 to add, 7 to change and 0 to destroy. The owner approved the apply in `prod`; it finished with "0 added, 7 changed, 0 destroyed". `delete-plan` then ended with success, the log says it deleted the `tfplan` artifact, and the run lists no artifact. The artifact was public from its upload at 11:43 UTC until its deletion at 13:00 UTC, about 77 minutes, almost all of it waiting for the approval; the apply itself took 33 seconds. Checked afterwards with the read-only profile: the tag `Repo` is on the VPC, subnet, internet gateway, route table, security group, IAM role and instance profile, and no lab instance exists.
 
 ---
 
