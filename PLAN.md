@@ -3,7 +3,7 @@
 Terraform-managed AWS base + GitHub Actions pipeline that authenticates with OIDC (no AWS keys anywhere),
 plans on pull requests, applies only after approval, and runs one k3s node that can be switched on and off.
 
-Status: Phase 2 (bootstrap) applied on 2026-12-14; its checkpoint passed on 2026-12-15. Phase 3 (infra code, tests, local plan) passed its checkpoint on 2026-12-15. Phase 4 (pipeline and first apply) passed its checkpoint on 2026-12-15. Phase 5 (session on/off and SSM access) passed its checkpoint on 2026-12-15. Phase 6 (reaper and drift) passed its checkpoint on 2026-12-15. Phase 7 (hardening, documentation, acceptance) was done on 2026-12-16: every item of the acceptance list (section 8) passed; the understanding check (section 9) is the owner's. The required status check `gate` followed the same day (Phase 7). Working folder: `C:\pokusy\projekt41`.
+Status: Phase 2 (bootstrap) applied on 2026-12-14; its checkpoint passed on 2026-12-15. Phase 3 (infra code, tests, local plan) passed its checkpoint on 2026-12-15. Phase 4 (pipeline and first apply) passed its checkpoint on 2026-12-15. Phase 5 (session on/off and SSM access) passed its checkpoint on 2026-12-15. Phase 6 (reaper and drift) passed its checkpoint on 2026-12-15. Phase 7 (hardening, documentation, acceptance) was done on 2026-12-16: every item of the acceptance list (section 8) passed. The required status check `gate` followed the same day (Phase 7). On 2026-12-17 the owner reported the understanding check (section 9) as done. Working folder: `C:\pokusy\projekt41`.
 
 Repository: https://github.com/pdobesh/projekt41 (public, created 2026-12-13 14:35 UTC, default branch `main`).
 
@@ -50,7 +50,7 @@ Nothing listens on the internet. The only way in is AWS Systems Manager (SSM) Se
 | Terraform | Pin one exact 1.x version in `.terraform-version` and in `setup-terraform`. `required_version = ">= 1.11"` (first GA of `use_lockfile`). | A saved plan can only be applied by the same Terraform version. |
 | AWS provider | `~> 6.0`, lock file `.terraform.lock.hcl` committed. | Reproducible CI. |
 | State | One bucket, key `envs/lab/terraform.tfstate`, `use_lockfile = true`, no DynamoDB. `bootstrap/` keeps **local** state, gitignored, backed up by the owner. | DynamoDB locking is deprecated. Bootstrap state in the bucket it creates is a chicken-and-egg problem not worth solving for one owner. |
-| Naming / tags | Prefix `lab-`. Tags `Project=lab`, `Environment=lab`, `ManagedBy=terraform`. | IAM conditions on `ec2:ResourceTag/Project` and on `lab-*` ARNs. |
+| Naming / tags | Prefix `lab-`. Tags `Project=lab`, `Environment=lab`, `ManagedBy=terraform`, and since 2026-12-17 `Repo`, the repository that manages the resource. | IAM conditions on `ec2:ResourceTag/Project` and on `lab-*` ARNs. |
 | OS / AMI | Ubuntu 24.04 LTS, `data "aws_ssm_parameter"` on `/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id`. | Public parameter, no hard-coded AMI ID, SSM agent preinstalled. |
 | k3s | Pinned `INSTALL_K3S_VERSION` (pick the current stable at implementation time), `--disable traefik --disable servicelb`. | Reproducible; ingress and LB are out of scope. |
 | Node default | `node_enabled = false` in `infra/envs/lab`. Only `session.yml start` passes `true`. | The reaper and every apply from `main` leave the node off. Nothing runs by accident. |
@@ -412,6 +412,7 @@ Steps:
 - The artifact is now public only while the apply waits for its approval and runs. Retention stays at 1 day.
 - To retry a failed apply, re-run all jobs. A re-run of only the failed jobs finds no plan to download, and a saved plan applies only to the state it was made from anyway.
 - Tested locally with a stub `gh`. The job first runs for real at the next push to `main` whose plan has changes. Check then that the run lists no artifact.
+- To give it that run, a pull request of 2026-12-17 adds the tag `Repo` to every lab resource. The plan on `main` then only updates tags in place and creates nothing; the owner approves the apply in `prod` as usual.
 
 ---
 
@@ -484,7 +485,7 @@ Additional checks worth doing
 
 ## 9. Understanding check (owner, aloud, in English, no notes)
 
-Answers are deliberately not written here.
+Answers are deliberately not written here. The owner did the check alone and reported it as done on 2026-12-17.
 
 1. How does GitHub Actions get AWS credentials without a stored key?
 2. What exactly does the trust policy of `gha-apply` check?

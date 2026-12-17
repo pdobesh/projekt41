@@ -3,11 +3,13 @@ locals {
   name_prefix = "lab"
 
   # gha-cleanup may terminate only instances tagged Project = lab (bootstrap variable
-  # project_tag).
+  # project_tag). Repo names the repository that manages the resource: other projects
+  # may share the account and region.
   tags = {
     Project     = "lab"
     Environment = "lab"
     ManagedBy   = "terraform"
+    Repo        = "github.com/pdobesh/projekt41"
   }
 }
 
