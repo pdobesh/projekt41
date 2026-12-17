@@ -16,7 +16,7 @@ The lab itself, applied only by the pipeline (Phase 4 of `PLAN.md`), never local
 - The node role and instance profile are named exactly `lab-node`, and the role gets only `AmazonSSMManagedInstanceCore`.
 - The instance is `m7i-flex.large` with IMDSv2 required, hop limit 1, and an encrypted gp3 root volume of 30 GiB. It is created and destroyed, never changed in place.
 - Security group rules are written inline in `aws_security_group`, never as separate rule resources (`ModifySecurityGroupRules` is denied), and there is no inbound rule.
-- Everything carries the tag `Project = lab`: the reaper (`gha-cleanup`) can terminate only tagged instances.
+- Everything carries the tag `Project = lab`: the reaper (`gha-cleanup`) can terminate only tagged instances. The tag `Repo` names this repository, because other projects may share the account.
 - Nothing secret goes into `user_data` or the state: every pull request can read both.
 
 ## Run the checks locally
